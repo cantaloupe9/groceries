@@ -492,7 +492,7 @@
     if (!text || busy || !state) return;
     if (voice) { sayChat(voice.writing || voice.finishing ? 'One moment, still writing what you said.' : 'Tap Stop first.'); return; }
     talk.push({ role: 'user', text: text }); $('ask').value = ''; drawTalk();
-    $('heard').hidden = true; setBusy(true); sayChat('Looking at your food and recipes…');
+    $('heard').hidden = true; setBusy(true); sayChat('Looking at your food and recipes. This can take up to 40 seconds…');
     amountsSaved().then(function () { return post('chat', [talk.slice(-20).map(told), nextDays()]); }).then(function (r) {
       var last = null, now = r.buy.filter(function (b) { return b.now; });
       drawUsage(r.usage);
