@@ -102,10 +102,12 @@
   // item.amount is what the page shows; item.saved is what the Sheet has.
   var saving = false, saveTimer = null, waiting = [];
   function unsaved() { return state ? state.items.filter(function (i) { return i.amount !== i.saved; }) : []; }
-  function setAmount(i, value) {
+  // how: 'step' for + and −, which mean some was added or eaten. Otherwise the person counted, so guesses start again.
+  function setAmount(i, value, how) {
     if (busy) return;
     if (!isFinite(value) || value < 0) { i.show(); say('The amount must be 0 or more.', true); return; }
     i.amount = Math.round(value * 1000) / 1000;
+    if (how !== 'step') i.how = 'count';
     i.show();
     if (!voice) say('Saving…');
     clearTimeout(saveTimer); saveTimer = setTimeout(saveNext, 400); // quick taps are saved together
@@ -122,18 +124,18 @@
       told = waiting; waiting = []; told.forEach(function (w) { w.ok(); });
       return;
     }
-    var sent = i.amount;
-    saving = true;
-    post('setAmount', [i.row, i.key, sent], true).then(function (s) {
+    var sent = i.amount, how = i.how || 'step';
+    saving = true; i.how = null;
+    post('setAmount', [i.row, i.key, sent, how], true).then(function (s) {
       saving = false; i.saved = sent;
       var fresh = s.items.filter(function (x) { return x.row === i.row && x.key === i.key; })[0];
-      if (fresh) i.alsoEquals = fresh.alsoEquals;
+      if (fresh) { i.alsoEquals = fresh.alsoEquals; i.guess = fresh.guess; i.rate = fresh.rate; }
       state.grocery = s.grocery; state.check = s.check; drawGrocery();
       i.show();
       saveNext();
     }, function (e) {
       saving = false;
-      unsaved().forEach(function (x) { x.amount = x.saved; x.show(); }); // put back what was not saved
+      unsaved().forEach(function (x) { x.amount = x.saved; x.how = null; x.show(); }); // put back what was not saved
       say(e.message, true); $('msg').scrollIntoView({ block: 'center' });
       told = waiting; waiting = []; told.forEach(function (w) { w.no(e); });
     });
@@ -210,6 +212,7 @@
       };
       var kids = [el('div', {}, [g.name, el('small', { textContent: g.note })])];
       if (g.added && !g.staple) kids.push(el('button', { textContent: '×', ariaLabel: 'Take ' + g.name + ' off the grocery list', onclick: function () { call('removeFromList', [g.name], 'Saving…', load); } }));
+      if (g.guess) kids.push(el('button', { className: 'word', textContent: 'Check', ariaLabel: 'Check ' + g.name, onclick: function () { drawChecks(true); $('checks').scrollIntoView({ behavior: 'smooth', block: 'center' }); } }));
       kids.push(bought);
       return el('div', { className: 'item' }, kids);
     });
@@ -219,9 +222,17 @@
   function drawChecks(open) {
     if (!open) { $('checks').replaceChildren(); return; }
     var rows = state.check.map(function (k) {
+      var send = function (name, args) { call(name, args, 'Saving…', function (s) { load(s); drawChecks(true); }); };
+      if (k.guess !== undefined) {
+        var left = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: k.guess });
+        return el('div', { className: 'card' }, [k.name, el('small', { textContent: k.note, style: 'display:block' }),
+          el('div', { className: 'row' }, [el('label', { className: 'limit' }, ['Left now', left, k.unit]),
+            el('button', { className: 'go', textContent: 'Save', ariaLabel: 'Save how many ' + k.name + ' are left', onclick: function () { send('countLeft', [k.name, left.value]); } }),
+            el('button', { textContent: 'Out', ariaLabel: k.name + ': Out', onclick: function () { send('countLeft', [k.name, 0]); } })])]);
+      }
       var answer = function (text, value) {
         return el('button', { className: 'word', textContent: text, ariaLabel: k.name + ': ' + text, onclick: function () {
-          call('checkStaple', [k.name, value], 'Saving…', function (s) { load(s); drawChecks(true); });
+          send('checkStaple', [k.name, value]);
         } });
       };
       return el('div', { className: 'card' }, [k.name, el('div', { className: 'row' }, [answer('Still have it', 'have'), answer('Low', 'low'), answer('Out', 'out')])]);
@@ -233,15 +244,17 @@
   // Tapping an item opens this: how full it is, and whether it is a staple.
   var openKey = null;
   var LEVELS = [['Full', 1], ['3/4', 0.75], ['1/2', 0.5], ['1/3', 0.33], ['Empty', 0]];
-  var OK_LOW_OUT = [['OK', 1], ['Low', 0.25], ['Out', 0]]; // for spices, oils and sauces, which are hard to measure
+  var BIG_LEVELS = [['Full', 1], ['3/4', 0.75], ['1/2', 0.5], ['1/4', 0.25], ['1/10', 0.1], ['Empty', 0]]; // for a 50 lb bag, say
+  function isBig(i) { return i.packageSize * ({ kg: 2.2, lb: 1, l: 2.2, gallon: 8 }[i.packageUnit] || 0) > 10; }
+  function okLowOut(i) { return [['OK', 1], ['Low', i.lowPart || 0.25], ['Out', 0]]; } // for spices, oils and sauces, which are hard to measure
   function rough(i) { return /spice|oil|sauce|condiment/i.test(i.category); }
   function drawPanel(i) {
     var kids = [];
     if (state.counted.indexOf(i.unit) >= 0 && i.unit !== 'piece' && i.unit !== 'bunch') {
       var spare = Math.max(0, Math.ceil(i.amount) - 1), part = i.amount - spare;
       kids.push(el('p', { textContent: (rough(i) ? 'How much is left?' : 'How full is the open ' + i.unit + '?') + (spare ? ' You also have ' + spare + ' full.' : '') }),
-        el('div', { className: 'row' }, (rough(i) ? OK_LOW_OUT : LEVELS).map(function (l) {
-          var on = Math.abs(part - l[1]) < 0.02;
+        el('div', { className: 'row' }, (rough(i) ? okLowOut(i) : isBig(i) ? BIG_LEVELS : LEVELS).map(function (l) {
+          var on = Math.abs(part - l[1]) < 0.01;
           var b = el('button', { textContent: l[0], className: on ? 'on' : '', onclick: function () { setAmount(i, spare + l[1]); } });
           b.setAttribute('aria-pressed', on);
           return b;
@@ -252,9 +265,19 @@
     var rule = state.staples.filter(function (s) { return s.name === i.staple; })[0];
     if (rule) {
       var limit = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: rule.low });
-      limit.onchange = function () { if (limit.value === '') limit.value = rule.low; else call('setLow', [rule.name, Number(limit.value)], 'Saving…', load); };
+      limit.onchange = function () { if (limit.value === '') limit.value = rule.low; else call('setLow', [rule.name, Number(limit.value), rule.unit], 'Saving…', load); };
       kids.push(el('label', { className: 'limit' }, ['Put it on the grocery list ' + (rule.unit === 'piece' ? 'when I am down to' : 'when I have less than'), limit,
-        rule.unit === 'g' ? 'grams' : rule.unit === 'piece' ? '' : 'of one (0.5 is half)']));
+        rule.unit === 'piece' ? '' : rule.unit === 'package' ? (rule.low < 1 ? 'of one (0.5 is half)' : '') : rule.unit]));
+    }
+    if (state.counted.indexOf(i.unit) >= 0) {
+      var piece = i.unit === 'piece', now = i.rate;
+      var rate = function (perDay) { call('setRate', [now ? now.name : i.name, i.unit, perDay, i.category, i.packageSize, i.packageUnit], 'Saving…', load); };
+      kids.push(tick('We eat this steadily: guess what is left', !!now, function (on) { rate(on ? null : 0); }));
+      if (now) {
+        var often = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: Math.round((piece ? now.perDay * 7 : 1 / now.perDay) * 10) / 10 });
+        often.onchange = function () { var n = Number(often.value); if (!(n > 0)) { drawList(); return; } rate(piece ? n / 7 : 1 / n); };
+        kids.push(el('label', { className: 'limit' }, piece ? ['We eat about', often, 'a week'] : ['One ' + (i.packageSize ? i.packageSize + ' ' + i.packageUnit + ' ' : '') + i.unit + ' lasts about', often, 'days']));
+      }
     }
     return el('div', { className: 'panel' }, kids);
   }
@@ -280,7 +303,8 @@
             : i.alsoEquals && i.amount === i.saved ? '= ' + i.alsoEquals : ''; // the Sheet works this out when it saves
           var part = Math.round((i.amount % 1) * 100) / 100, counted = state.counted.indexOf(i.unit) >= 0 && i.unit !== 'piece' && i.unit !== 'bunch';
           var level = counted && part ? (rough(i) ? (part <= 0.25 ? 'low' : '') : { 0.75: '3/4 full', 0.5: '1/2 full', 0.33: '1/3 full', 0.25: '1/4 full' }[part] || Math.round(part * 100) + '% full') : '';
-          small.textContent = plural(i.amount, i.unit) + (note ? ', ' + note : '') + (level ? ', ' + (i.amount > 1 ? 'one ' : '') + level : '') + (i.staple ? ' · staple' : '');
+          small.textContent = plural(i.amount, i.unit) + (note ? ', ' + note : '') + (level ? ', ' + (i.amount > 1 ? 'one ' : '') + level : '') + (i.staple ? ' · staple' : '') +
+            (i.guess !== undefined && i.amount === i.saved ? ' · probably about ' + i.guess + ' left' : '');
           input.value = i.amount;
           if (panel) { var fresh = drawPanel(i); panel.replaceWith(fresh); panel = fresh; if (busy) setBusy(true); }
         };
@@ -292,9 +316,9 @@
         name.onclick = function () { openKey = openKey === i.key ? null : i.key; drawList(); };
         var row = [el('div', {}, [name])];
         var counted = state.counted.indexOf(i.unit) >= 0;
-        if (counted) row.push(el('button', { textContent: '−', ariaLabel: 'One less ' + i.name, onclick: function () { setAmount(i, Math.max(0, i.amount - 1)); } }));
+        if (counted) row.push(el('button', { textContent: '−', ariaLabel: 'One less ' + i.name, onclick: function () { setAmount(i, Math.max(0, i.amount - 1), 'step'); } }));
         row.push(input);
-        if (counted) row.push(el('button', { textContent: '+', ariaLabel: 'One more ' + i.name, onclick: function () { setAmount(i, i.amount + 1); } }));
+        if (counted) row.push(el('button', { textContent: '+', ariaLabel: 'One more ' + i.name, onclick: function () { setAmount(i, i.amount + 1, 'step'); } }));
         into.push(el('div', { className: 'item' }, row));
         if (openKey === i.key) { panel = drawPanel(i); into.push(panel); }
       });
