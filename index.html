@@ -167,6 +167,12 @@
     "onmessage = async e => { try { const r = await (await model)(e.data.audio); postMessage({ id: e.data.id, text: r.text }); }",
     "  catch (x) { postMessage({ id: e.data.id, error: String(x) }); } };"
   ].join('\n');
+  // TEMPORARY: each tap on Speak uses the next way of recording, to find one that hears clearly on this phone.
+  var MIC_SETTINGS = [
+    { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    { channelCount: 2, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true }
+  ], micSetting = 0;
   var MAX_SECONDS = 30;
   var voice = null, worker = null, modelReady = null, loadedMb = 0, answers = {}, nextId = 1;
 
@@ -199,18 +205,22 @@
     });
   }
   /** Turns a recording into the 16 kHz sound the model needs, at an even loudness. Gives null for silence. */
-  function prepare(blob) {
+  function prepare(blob, v) {
     return blob.arrayBuffer().then(function (b) { return new OfflineAudioContext(1, 16000, 16000).decodeAudioData(b); }).then(function (sound) {
       var out = new Float32Array(sound.length), i, c, peak = 0;
       for (c = 0; c < sound.numberOfChannels; c++) {
         var channel = sound.getChannelData(c);
         for (i = 0; i < out.length; i++) out[i] += channel[i] / sound.numberOfChannels;
       }
+      // Remove the thump of the finger tapping Stop.
+      if (v.tapAt) out.fill(0, Math.max(0, Math.round((v.tapAt - 0.35) * 16000)), Math.max(0, Math.round((v.tapAt + 0.1) * 16000)));
+      out.fill(0, 0, 1600);
       for (i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
       if (peak < 0.005 || out.length < 4800) return null;
-      // Measure loudness without the thump of a finger on the screen.
       var loud = out.filter(function (x, n) { return n % 10 === 0; }).map(Math.abs).sort();
-      var gain = 0.5 / Math.max(0.003, loud[Math.floor(loud.length * 0.99)]);
+      v.loudness = loud[Math.floor(loud.length * 0.99)];
+      if (v.loudness < 0.01) return 'faint';
+      var gain = 0.5 / v.loudness;
       for (i = 0; i < out.length; i++) out[i] = Math.max(-1, Math.min(1, out[i] * gain));
       return out;
     });
@@ -219,7 +229,7 @@
   function sendForChecking(v, blob, text) {
     var reader = new FileReader();
     reader.onload = function () {
-      var details = { version: 3, text: text, type: blob.type, size: blob.size, seconds: v.seconds, prepared: v.prepared, mic: v.mic, browser: navigator.userAgent };
+      var details = { version: 4, setting: v.setting, loudness: v.loudness, tapAt: v.tapAt, mics: v.mics, text: text, type: blob.type, size: blob.size, seconds: v.seconds, prepared: v.prepared, mic: v.mic, browser: navigator.userAgent };
       fetch('https://script.google.com/macros/s/' + appId + '/exec', { method: 'POST', credentials: 'omit',
         body: JSON.stringify({ name: 'saveRecording', args: [reader.result.split(',')[1], JSON.stringify(details)] })
       }).then(function (r) { return r.json(); }).then(function (a) { $('sent').textContent = a.ok ? 'Saved in your Sheet for checking.' : a.error; },
@@ -241,7 +251,12 @@
     v.writing = true; $('speak').textContent = 'Writing…'; $('speak').disabled = true; sayWriting();
     if ($('replay').src) URL.revokeObjectURL($('replay').src);
     $('replay').src = URL.createObjectURL(blob); $('heard').hidden = false; $('sent').textContent = '';
-    prepare(blob).then(function (audio) {
+    prepare(blob, v).then(function (audio) {
+      if (audio === 'faint') {
+        sendForChecking(v, blob, '(too faint)');
+        endVoice(v, 'Your voice came through too faintly to understand (microphone setting ' + v.setting + ' of ' + MIC_SETTINGS.length + '). Tap Speak to try the next setting.', true);
+        return;
+      }
       if (!audio) { sendForChecking(v, blob, '(silence)'); endVoice(v, 'I did not hear anything. Tap Speak and try again.', true); return; }
       v.prepared = audio.length / 16000;
       return transcribe(audio).then(function (text) {
@@ -261,24 +276,26 @@
   }
   function finishRecording(v) {
     if (!v.recorder || v.finishing) return;
-    v.finishing = true; $('speak').textContent = 'Writing…'; $('speak').disabled = true;
+    v.finishing = true; v.tapAt = (Date.now() - v.began) / 1000; $('speak').textContent = 'Writing…'; $('speak').disabled = true;
     // Keep recording for a moment, so a quick tap on Stop does not cut off the last word.
     setTimeout(function () { if (v.recorder.state === 'recording') v.recorder.stop(); }, 500);
   }
   $('speak').onclick = function () {
     if (voice) { finishRecording(voice); return; }
     if (!navigator.mediaDevices || !window.MediaRecorder) { say('This browser cannot record. Open this page in Chrome.', true); return; }
-    var v = voice = {};
+    var v = voice = { setting: micSetting + 1 };
     say('Starting the microphone…');
-    navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true } }).then(function (stream) {
+    navigator.mediaDevices.getUserMedia({ audio: MIC_SETTINGS[micSetting] }).then(function (stream) {
       v.stream = stream;
       if (voice !== v) { release(v); return; }
       var parts = [], rec = v.recorder = new MediaRecorder(stream);
       rec.ondataavailable = function (e) { if (e.data.size) parts.push(e.data); };
       rec.onstop = function () { v.seconds = (Date.now() - v.began) / 1000; release(v); if (voice === v) writeDown(v, new Blob(parts, { type: rec.mimeType })); };
+      micSetting = (micSetting + 1) % MIC_SETTINGS.length;
+      navigator.mediaDevices.enumerateDevices().then(function (all) { v.mics = all.filter(function (d) { return d.kind === 'audioinput'; }).map(function (d) { return d.label; }); });
       rec.start(); v.began = Date.now(); v.mic = stream.getAudioTracks()[0].getSettings(); delete v.mic.deviceId; delete v.mic.groupId;
       v.timer = setTimeout(function () { if (rec.state === 'recording') rec.stop(); }, MAX_SECONDS * 1000);
-      $('speak').textContent = 'Stop'; say('Recording. Say your items, then tap Stop. For now, recordings are saved in your Groceries Sheet so Speak can be fixed.');
+      $('speak').textContent = 'Stop'; say('Recording with microphone setting ' + v.setting + ' of ' + MIC_SETTINGS.length + '. Say your items, then tap Stop. For now, recordings are saved in your Groceries Sheet so Speak can be fixed.');
       loadModel().catch(function () {}); // gets ready while the person talks
     }).catch(function (e) {
       release(v);
