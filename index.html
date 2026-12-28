@@ -8,7 +8,7 @@
 <title>Groceries</title>
 <style>
   :root { --ink:#1f2a24; --soft:#5b6a61; --line:#d5ddd7; --bg:#f4f7f4; --card:#fff; --go:#1f6b45; --ask:#fff4d6; --bad:#a32a1c; }
-  * { box-sizing:border-box; }
+  * { box-sizing:border-box; } [hidden] { display:none !important; }
   body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif; }
   main { max-width:640px; margin:0 auto; padding:16px 16px 64px; }
   h1 { font-size:24px; margin:0 0 12px; } h2 { font-size:19px; margin:28px 0 8px; } h3 { font-size:15px; margin:18px 0 4px; color:var(--soft); }
@@ -27,6 +27,7 @@
   .item input { width:72px; text-align:center; } .item button { width:44px; padding:0; }
   #msg { min-height:24px; margin:10px 0 0; } #msg.bad { color:var(--bad); }
   #usage { font-size:14px; color:var(--soft); } #usage.warn { color:var(--bad); font-weight:600; }
+  audio { display:block; width:100%; margin-top:4px; }
   .top { display:flex; justify-content:space-between; align-items:center; margin-top:28px; } .top h2 { margin:0; }
 </style>
 </head>
@@ -40,6 +41,7 @@
   <input type="file" id="camera" accept="image/*" capture="environment" aria-label="Take a photo" hidden>
   <input type="file" id="gallery" accept="image/*" aria-label="Choose a photo" hidden>
   <p id="msg" role="status"></p>
+  <div id="heard" hidden>Your recording <audio id="replay" controls></audio></div>
   <section id="review" hidden>
     <h2>Check these before saving</h2>
     <div id="cards"></div>
@@ -63,6 +65,7 @@
   function setBusy(on) {
     busy = on;
     document.querySelectorAll('button,.item input').forEach(function (b) { b.disabled = on; });
+    if (voice && voice.writing) $('speak').disabled = true;
   }
   function call(name, args, wait, done) {
     if (busy) return;
@@ -149,35 +152,113 @@
   }
   function load(s) { state = s; drawList(); drawUsage(s.usage); }
 
-  // Speak: the browser turns speech into text in the box.
-  var Speech = window.SpeechRecognition || window.webkitSpeechRecognition, listening = null;
-  var speechErrors = {
-    'not-allowed': 'The microphone is blocked. Allow it for this page in your browser settings, then tap Speak again.',
-    'service-not-allowed': 'Voice typing is turned off in this browser. Open this page in Chrome.',
-    'audio-capture': 'No microphone was found.',
-    'no-speech': 'I did not hear anything. Tap Speak and try again.',
-    'network': 'Voice typing needs an internet connection. Try again.'
-  };
+  // Speak: records on the phone, and a speech model running inside this page writes the words.
+  // The recording never leaves the phone. The model runs in a worker, which cannot see the private link.
+  var MODEL_CODE = [
+    "import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';",
+    "env.allowLocalModels = false;",
+    "const files = {};",
+    "const model = pipeline('automatic-speech-recognition', 'onnx-community/moonshine-base-ONNX', { dtype: 'q8', device: 'wasm',",
+    "  progress_callback: p => { if (p.status !== 'progress' || !p.total) return; files[p.file] = [p.loaded, p.total];",
+    "    const all = Object.values(files); postMessage({ mb: Math.round(all.reduce((s, f) => s + f[0], 0) / 1e6) }); } });",
+    "model.then(() => postMessage({ ready: true }), e => postMessage({ failed: String(e) }));",
+    "onmessage = async e => { try { const r = await (await model)(e.data.audio); postMessage({ id: e.data.id, text: r.text }); }",
+    "  catch (x) { postMessage({ id: e.data.id, error: String(x) }); } };"
+  ].join('\n');
+  var MAX_SECONDS = 30;
+  var voice = null, worker = null, modelReady = null, loadedMb = 0, answers = {}, nextId = 1;
+
+  function loadModel() {
+    if (modelReady) return modelReady;
+    modelReady = new Promise(function (ok, no) {
+      worker = new Worker(URL.createObjectURL(new Blob([MODEL_CODE], { type: 'text/javascript' })), { type: 'module' });
+      worker.onerror = function () { no(new Error('load')); };
+      worker.onmessage = function (e) {
+        var m = e.data;
+        if (m.mb !== undefined) { loadedMb = m.mb; if (voice && voice.writing) sayWriting(); }
+        else if (m.ready) { loadedMb = 0; ok(); }
+        else if (m.failed) no(new Error('load'));
+        else if (answers[m.id]) { answers[m.id](m); delete answers[m.id]; }
+      };
+    });
+    modelReady.catch(function () { if (worker) worker.terminate(); worker = modelReady = null; loadedMb = 0; });
+    return modelReady;
+  }
+  function sayWriting() {
+    say(loadedMb ? 'Getting voice typing ready. This big download happens only the first time (' + loadedMb + ' MB so far)…' : 'Writing what you said…');
+  }
+  function transcribe(audio) {
+    return loadModel().then(function () {
+      return new Promise(function (ok, no) {
+        var id = nextId++;
+        answers[id] = function (m) { if (m.error) no(new Error('read')); else ok(m.text); };
+        worker.postMessage({ id: id, audio: audio });
+      });
+    });
+  }
+  /** Turns a recording into the 16 kHz sound the model needs, at an even loudness. Gives null for silence. */
+  function prepare(blob) {
+    return blob.arrayBuffer().then(function (b) { return new OfflineAudioContext(1, 16000, 16000).decodeAudioData(b); }).then(function (sound) {
+      var out = new Float32Array(sound.length), i, c, peak = 0;
+      for (c = 0; c < sound.numberOfChannels; c++) {
+        var channel = sound.getChannelData(c);
+        for (i = 0; i < out.length; i++) out[i] += channel[i] / sound.numberOfChannels;
+      }
+      for (i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+      if (peak < 0.005 || out.length < 4800) return null;
+      for (i = 0; i < out.length; i++) out[i] *= 0.9 / peak;
+      return out;
+    });
+  }
+  function endVoice(v, text, bad) {
+    if (voice !== v) return; // cancelled meanwhile
+    voice = null; $('speak').textContent = 'Speak'; $('speak').disabled = busy; say(text || '', bad);
+  }
+  function release(v) { clearTimeout(v.timer); if (v.stream) v.stream.getTracks().forEach(function (t) { t.stop(); }); }
   function stopListening() {
-    if (!listening) return;
-    var old = listening; listening = null;
-    old.onresult = old.onerror = old.onend = null; old.abort();
-    $('speak').textContent = 'Speak'; say('');
+    if (!voice) return;
+    var v = voice; endVoice(v); release(v);
+    if (v.recorder && v.recorder.state !== 'inactive') v.recorder.stop();
+  }
+  function writeDown(v, blob) {
+    v.writing = true; $('speak').textContent = 'Writing…'; $('speak').disabled = true; sayWriting();
+    if ($('replay').src) URL.revokeObjectURL($('replay').src);
+    $('replay').src = URL.createObjectURL(blob); $('heard').hidden = false;
+    prepare(blob).then(function (audio) {
+      if (!audio) { endVoice(v, 'I did not hear anything. Tap Speak and try again.', true); return; }
+      return transcribe(audio).then(function (text) {
+        if (voice !== v) return;
+        text = text.trim().replace(/\.$/, '');
+        if (!text) { endVoice(v, 'I could not make out any words. Tap Speak and try again.', true); return; }
+        var before = $('text').value.trim();
+        $('text').value = before ? before + ', ' + text : text;
+        endVoice(v, 'Check the words, then tap Read my items.');
+      });
+    }).catch(function (e) {
+      endVoice(v, e.message === 'load' ? 'Voice typing could not be downloaded. Check your connection and tap Speak again.'
+        : 'That recording could not be read. Tap Speak and try again.', true);
+    });
   }
   $('speak').onclick = function () {
-    if (listening) { listening.stop(); return; }
-    if (!Speech) { say('Voice typing does not work in this browser. Open this page in Chrome.', true); return; }
-    var rec = new Speech(), before = $('text').value.trim(), problem = '';
-    rec.lang = /^en/i.test(navigator.language) ? navigator.language : 'en-US';
-    rec.interimResults = true;
-    rec.onresult = function (e) {
-      var said = Array.from(e.results).map(function (r) { return r[0].transcript.trim(); }).join(' ');
-      $('text').value = before ? before + ', ' + said : said;
-    };
-    rec.onerror = function (e) { if (e.error !== 'aborted') problem = speechErrors[e.error] || 'Voice typing stopped. Tap Speak and try again.'; };
-    rec.onend = function () { listening = null; $('speak').textContent = 'Speak'; say(problem, !!problem); };
-    try { rec.start(); } catch (err) { say('Voice typing could not start. Try again.', true); return; }
-    listening = rec; $('speak').textContent = 'Stop'; say('Listening. Say what you want to add.');
+    if (voice) { if (voice.recorder && voice.recorder.state === 'recording') voice.recorder.stop(); return; }
+    if (!navigator.mediaDevices || !window.MediaRecorder) { say('This browser cannot record. Open this page in Chrome.', true); return; }
+    var v = voice = {};
+    say('Starting the microphone…');
+    navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true } }).then(function (stream) {
+      v.stream = stream;
+      if (voice !== v) { release(v); return; }
+      var parts = [], rec = v.recorder = new MediaRecorder(stream);
+      rec.ondataavailable = function (e) { if (e.data.size) parts.push(e.data); };
+      rec.onstop = function () { release(v); if (voice === v) writeDown(v, new Blob(parts, { type: rec.mimeType })); };
+      rec.start();
+      v.timer = setTimeout(function () { if (rec.state === 'recording') rec.stop(); }, MAX_SECONDS * 1000);
+      $('speak').textContent = 'Stop'; say('Recording. Say your items, then tap Stop.');
+      loadModel().catch(function () {}); // gets ready while the person talks
+    }).catch(function (e) {
+      release(v);
+      endVoice(v, e.name === 'NotAllowedError' ? 'The microphone is blocked. Allow it for this page in your browser settings, then tap Speak again.'
+        : 'The microphone could not start. Close other apps that use it and try again.', true);
+    });
   };
 
   // Photos: shrink on the phone, then send to be read. The app does not keep the photo.
@@ -214,7 +295,8 @@
   $('choose').onclick = function () { stopListening(); $('gallery').click(); };
 
   $('read').onclick = function () {
-    stopListening();
+    if (voice) { say(voice.writing ? 'One moment, still writing what you said.' : 'Tap Stop first.'); return; }
+    $('heard').hidden = true;
     call('parseItems', [$('text').value], 'Reading your items…', function (r) {
       drawUsage(r.usage);
       if (!r.items.length) { say('I did not find any items in that. Try "two cans of black beans."', true); return; }
