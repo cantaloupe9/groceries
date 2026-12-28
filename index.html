@@ -41,7 +41,7 @@
   <input type="file" id="camera" accept="image/*" capture="environment" aria-label="Take a photo" hidden>
   <input type="file" id="gallery" accept="image/*" aria-label="Choose a photo" hidden>
   <p id="msg" role="status"></p>
-  <div id="heard" hidden>Your recording <audio id="replay" controls></audio></div>
+  <div id="heard" hidden>Your recording <audio id="replay" controls></audio> <small id="sent"></small></div>
   <section id="review" hidden>
     <h2>Check these before saving</h2>
     <div id="cards"></div>
@@ -215,6 +215,18 @@
       return out;
     });
   }
+  // TEMPORARY, for fixing Speak: saves the recording and what was written in the owner's own Sheet.
+  function sendForChecking(v, blob, text) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var details = { version: 3, text: text, type: blob.type, size: blob.size, seconds: v.seconds, prepared: v.prepared, mic: v.mic, browser: navigator.userAgent };
+      fetch('https://script.google.com/macros/s/' + appId + '/exec', { method: 'POST', credentials: 'omit',
+        body: JSON.stringify({ name: 'saveRecording', args: [reader.result.split(',')[1], JSON.stringify(details)] })
+      }).then(function (r) { return r.json(); }).then(function (a) { $('sent').textContent = a.ok ? 'Saved in your Sheet for checking.' : a.error; },
+        function () { $('sent').textContent = 'This recording could not be saved for checking.'; });
+    };
+    reader.readAsDataURL(blob);
+  }
   function endVoice(v, text, bad) {
     if (voice !== v) return; // cancelled meanwhile
     voice = null; $('speak').textContent = 'Speak'; $('speak').disabled = busy; say(text || '', bad);
@@ -228,10 +240,12 @@
   function writeDown(v, blob) {
     v.writing = true; $('speak').textContent = 'Writing…'; $('speak').disabled = true; sayWriting();
     if ($('replay').src) URL.revokeObjectURL($('replay').src);
-    $('replay').src = URL.createObjectURL(blob); $('heard').hidden = false;
+    $('replay').src = URL.createObjectURL(blob); $('heard').hidden = false; $('sent').textContent = '';
     prepare(blob).then(function (audio) {
-      if (!audio) { endVoice(v, 'I did not hear anything. Tap Speak and try again.', true); return; }
+      if (!audio) { sendForChecking(v, blob, '(silence)'); endVoice(v, 'I did not hear anything. Tap Speak and try again.', true); return; }
+      v.prepared = audio.length / 16000;
       return transcribe(audio).then(function (text) {
+        sendForChecking(v, blob, text);
         if (voice !== v) return;
         // Whisper puts notes such as [BLANK_AUDIO] in brackets, and can write "3. Zucchini" for "three zucchini".
         text = text.replace(/\[[^\]]*\]|\([^)]*\)/g, '').replace(/(^|[,.] )\s*(\d+)[.] +(?=[A-Za-z])/g, '$1$2 ').trim().replace(/\.$/, '');
@@ -261,10 +275,10 @@
       if (voice !== v) { release(v); return; }
       var parts = [], rec = v.recorder = new MediaRecorder(stream);
       rec.ondataavailable = function (e) { if (e.data.size) parts.push(e.data); };
-      rec.onstop = function () { release(v); if (voice === v) writeDown(v, new Blob(parts, { type: rec.mimeType })); };
-      rec.start();
+      rec.onstop = function () { v.seconds = (Date.now() - v.began) / 1000; release(v); if (voice === v) writeDown(v, new Blob(parts, { type: rec.mimeType })); };
+      rec.start(); v.began = Date.now(); v.mic = stream.getAudioTracks()[0].getSettings(); delete v.mic.deviceId; delete v.mic.groupId;
       v.timer = setTimeout(function () { if (rec.state === 'recording') rec.stop(); }, MAX_SECONDS * 1000);
-      $('speak').textContent = 'Stop'; say('Recording. Say your items, then tap Stop.');
+      $('speak').textContent = 'Stop'; say('Recording. Say your items, then tap Stop. For now, recordings are saved in your Groceries Sheet so Speak can be fixed.');
       loadModel().catch(function () {}); // gets ready while the person talks
     }).catch(function (e) {
       release(v);
