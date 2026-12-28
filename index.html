@@ -97,8 +97,12 @@
       method: 'POST', credentials: 'omit', keepalive: !!evenIfClosed, body: JSON.stringify({ name: name, args: args })
     }).then(function (r) { return r.json(); }).catch(function () {
       throw new Error('Could not reach the grocery list. Check your connection and tap Refresh.');
-    }).then(function (a) { if (!a.ok) throw new Error(a.error); return a.result; });
+    }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
+  // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
+  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet'], sheetTimer = null;
+  function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
+  function tellNow() { clearTimeout(sheetTimer); sheetTimer = null; post('refreshSheet', [], true).catch(function () {}); }
   /** A request the person waits for. Changed amounts are saved first, so the answer cannot undo them. */
   function call(name, args, wait, done) {
     if (busy) return;
@@ -150,7 +154,7 @@
       told = waiting; waiting = []; told.forEach(function (w) { w.no(e); });
     });
   }
-  document.addEventListener('visibilitychange', function () { if (document.hidden && unsaved().length) saveNext(); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden && unsaved().length) saveNext(); else if (document.hidden && sheetTimer) tellNow(); });
 
   function options(select, list, value) {
     list.forEach(function (v) { select.append(el('option', { value: v, textContent: v || 'not set' })); });
