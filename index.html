@@ -33,9 +33,12 @@
 <body>
 <main>
   <h1>Groceries</h1>
-  <label for="text">What do you want to add? Type it, or tap the microphone on your keyboard.</label>
+  <label for="text">What do you want to add? Type it, say it, or use a photo.</label>
   <textarea id="text" placeholder="Three 16 oz cans of black beans, a 2 kg bag of flour, 4 onions"></textarea>
-  <div class="row"><button class="go" id="read">Read my items</button><button id="hand">Add by hand</button></div>
+  <div class="row"><button class="go" id="read">Read my items</button><button id="speak">Speak</button><button id="hand">Add by hand</button></div>
+  <div class="row"><button id="take">Take a photo</button><button id="choose">Choose a photo</button></div>
+  <input type="file" id="camera" accept="image/*" capture="environment" aria-label="Take a photo" hidden>
+  <input type="file" id="gallery" accept="image/*" aria-label="Choose a photo" hidden>
   <p id="msg" role="status"></p>
   <section id="review" hidden>
     <h2>Check these before saving</h2>
@@ -146,7 +149,72 @@
   }
   function load(s) { state = s; drawList(); drawUsage(s.usage); }
 
+  // Speak: the browser turns speech into text in the box.
+  var Speech = window.SpeechRecognition || window.webkitSpeechRecognition, listening = null;
+  var speechErrors = {
+    'not-allowed': 'The microphone is blocked. Allow it for this page in your browser settings, then tap Speak again.',
+    'service-not-allowed': 'Voice typing is turned off in this browser. Open this page in Chrome.',
+    'audio-capture': 'No microphone was found.',
+    'no-speech': 'I did not hear anything. Tap Speak and try again.',
+    'network': 'Voice typing needs an internet connection. Try again.'
+  };
+  function stopListening() {
+    if (!listening) return;
+    var old = listening; listening = null;
+    old.onresult = old.onerror = old.onend = null; old.abort();
+    $('speak').textContent = 'Speak'; say('');
+  }
+  $('speak').onclick = function () {
+    if (listening) { listening.stop(); return; }
+    if (!Speech) { say('Voice typing does not work in this browser. Open this page in Chrome.', true); return; }
+    var rec = new Speech(), before = $('text').value.trim(), problem = '';
+    rec.lang = /^en/i.test(navigator.language) ? navigator.language : 'en-US';
+    rec.interimResults = true;
+    rec.onresult = function (e) {
+      var said = Array.from(e.results).map(function (r) { return r[0].transcript.trim(); }).join(' ');
+      $('text').value = before ? before + ', ' + said : said;
+    };
+    rec.onerror = function (e) { if (e.error !== 'aborted') problem = speechErrors[e.error] || 'Voice typing stopped. Tap Speak and try again.'; };
+    rec.onend = function () { listening = null; $('speak').textContent = 'Speak'; say(problem, !!problem); };
+    try { rec.start(); } catch (err) { say('Voice typing could not start. Try again.', true); return; }
+    listening = rec; $('speak').textContent = 'Stop'; say('Listening. Say what you want to add.');
+  };
+
+  // Photos: shrink on the phone, then send to be read. The app does not keep the photo.
+  function shrink(file, done, failed) {
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onerror = function () { URL.revokeObjectURL(url); failed(); };
+    img.onload = function () {
+      var scale = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight));
+      var canvas = el('canvas', { width: Math.max(1, Math.round(img.naturalWidth * scale)), height: Math.max(1, Math.round(img.naturalHeight * scale)) });
+      var pen = canvas.getContext('2d');
+      pen.fillStyle = '#fff'; pen.fillRect(0, 0, canvas.width, canvas.height);
+      pen.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      var data = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+      if (data) done(data); else failed();
+    };
+    img.src = url;
+  }
+  function photoPicked(e) {
+    var file = e.target.files[0];
+    if (!file) return;
+    shrink(file, function (data) {
+      e.target.value = ''; // so the same photo can be chosen again
+      call('parsePhoto', [data], 'Reading your photo. This can take up to a minute…', function (r) {
+        drawUsage(r.usage);
+        if (!r.items.length) { say('I did not find any groceries in that photo.', true); return; }
+        drafts = drafts.concat(r.items); drawReview();
+        $('review').scrollIntoView({ behavior: 'smooth' });
+      });
+    }, function () { e.target.value = ''; say('That photo could not be opened. Try another one, or a screenshot of it.', true); });
+  }
+  $('camera').onchange = $('gallery').onchange = photoPicked;
+  $('take').onclick = function () { stopListening(); $('camera').click(); };
+  $('choose').onclick = function () { stopListening(); $('gallery').click(); };
+
   $('read').onclick = function () {
+    stopListening();
     call('parseItems', [$('text').value], 'Reading your items…', function (r) {
       drawUsage(r.usage);
       if (!r.items.length) { say('I did not find any items in that. Try "two cans of black beans."', true); return; }
