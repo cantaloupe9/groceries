@@ -30,19 +30,26 @@
   button.on { background:#dcebe2; border-color:var(--go); font-weight:600; }
   .panel { background:var(--card); border:1px solid var(--line); border-top:0; border-radius:0 0 10px 10px; padding:12px; }
   .panel p { margin:0; font-size:14px; color:var(--soft); } .panel .row { margin:6px 0 12px; } .panel .row button { padding:8px 12px; }
-  label.tick { display:flex; align-items:center; gap:10px; min-height:44px; color:var(--ink); font-size:16px; } label.tick input { width:22px; min-height:22px; height:22px; flex:none; margin:0; }
+  label.tick { display:flex; align-items:center; gap:10px; min-height:44px; color:var(--ink); font-size:16px; } label.tick input { accent-color:var(--go); width:22px; min-height:22px; height:22px; flex:none; margin:0; }
   .limit { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--ink); } .limit input { width:90px; text-align:center; }
-  #buy { flex:1; min-width:0; width:auto; } .add { flex-wrap:nowrap; } summary { min-height:44px; padding:10px 0; cursor:pointer; color:var(--soft); }
-  #folderbox a, .meal a { color:var(--go); } #dish { flex:1; min-width:0; width:auto; min-height:44px; } .meal p { margin:8px 0 0; } .meal h3 { margin:0; font-size:17px; color:var(--ink); }
+  summary { min-height:44px; padding:10px 0; cursor:pointer; color:var(--soft); }
+  #folderbox a, .meal a { color:var(--go); } #dish { min-height:44px; } .meal p { margin:8px 0 0; } .meal h3 { margin:0; font-size:17px; color:var(--ink); }
   #msg { min-height:24px; margin:10px 0 0; } #msg.bad { color:var(--bad); }
   #usage { font-size:14px; color:var(--soft); } #usage.warn { color:var(--bad); font-weight:600; }
   audio { display:block; width:100%; margin-top:4px; }
+  .cat { display:flex; align-items:center; gap:8px; width:100%; min-height:48px; margin-top:10px; background:#e3ede6; border-color:#c9d8ce; font-weight:600; text-align:left; }
+  .cat::before { content:'\25B8'; } .cat[aria-expanded=true]::before { content:'\25BE'; } .cat span { margin-left:auto; font-weight:400; color:var(--soft); }
+  .head { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:12px; } .head h1 { margin:0; } .head a { color:var(--go); padding:8px 0; }
+  #hits button.name::before { content:none; } #hits > p { margin:8px 0; } #search { margin-bottom:4px; } #searchbox { margin-bottom:18px; }
+  #addbuy { display:grid; grid-template-columns:1fr 1fr auto; } #addbuy #buy { grid-column:1/-1; }
+  #asked h3 { margin:0; font-size:18px; color:var(--ink); } #asked h4 { margin:14px 0 2px; font-size:15px; } #asked p { margin:6px 0 0; } #asked label.tick small { color:var(--soft); }
   .top { display:flex; justify-content:space-between; align-items:center; margin-top:28px; } .top h2 { margin:0; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Groceries</h1>
+  <div class="head"><h1>Groceries</h1><a id="sheet" target="_blank" rel="noopener noreferrer" hidden>Open the spreadsheet</a></div>
+  <div id="searchbox"><label for="search">Do I have it?</label><input id="search" type="search" placeholder="Search, for example green beans" autocomplete="off"><div id="hits" aria-live="polite"></div></div>
   <label for="text">What changed? Type it, say it, or use a photo.</label>
   <textarea id="text" placeholder="I bought 4 onions. The ziti is 1/3 full. I want to make eggplant parm on Friday."></textarea>
   <div class="row"><button class="go" id="read">Read my items</button><button id="speak">Speak</button><button id="hand">Add by hand</button></div>
@@ -57,8 +64,9 @@
     <div class="row"><button class="go" id="save">Save</button><button id="clear">Cancel</button></div>
   </section>
   <h2>Meals</h2>
+  <form id="addmeal"><label for="dish">What do you want to make?</label><textarea id="dish" rows="1" placeholder="Brownies, or paste a recipe"></textarea><div class="row"><button class="go">What do I need?</button></div></form>
+  <div id="asked" aria-live="polite"></div>
   <div id="meals"></div>
-  <form class="row add" id="addmeal"><textarea id="dish" rows="1" aria-label="A dish, or a pasted recipe" placeholder="A dish, or paste a recipe"></textarea><button>Plan it</button></form>
   <details id="folderbox"><summary>My recipe folder</summary>
     <input id="find" type="search" aria-label="Find a recipe" placeholder="Find a recipe" autocomplete="off">
     <div id="files"></div>
@@ -67,10 +75,12 @@
   <details id="savedbox" hidden><summary>Saved recipes</summary><div id="saved"></div></details>
   <h2>Grocery list</h2>
   <div id="grocery"></div>
-  <form class="row add" id="addbuy"><input id="buy" aria-label="Something to buy" placeholder="Something to buy" autocomplete="off"><button>Add</button></form>
+  <details id="offbox" hidden><summary></summary><div id="off"></div></details>
+  <form class="row" id="addbuy"><input id="buy" aria-label="Something to buy" placeholder="Something to buy" autocomplete="off"><input id="howmany" type="number" min="0" step="any" inputmode="decimal" aria-label="How many" placeholder="How many"><select id="buyunit" aria-label="Unit"></select><button>Add</button></form>
   <div class="row"><button id="check">Check before shopping</button></div>
   <div id="checks"></div>
   <div class="top"><h2>What you have</h2><button id="refresh">Refresh</button></div>
+  <div class="row"><button id="foldall" hidden></button></div>
   <div id="list">Loading…</div>
   <p id="usage"></p>
 </main>
@@ -100,16 +110,16 @@
     }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
-  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet'], sheetTimer = null;
+  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
   function tellNow() { clearTimeout(sheetTimer); sheetTimer = null; post('refreshSheet', [], true).catch(function () {}); }
   /** A request the person waits for. Changed amounts are saved first, so the answer cannot undo them. */
-  function call(name, args, wait, done) {
+  function call(name, args, wait, done, failed) {
     if (busy) return;
     setBusy(true); say(wait);
     amountsSaved().then(function () { return post(name, args); }).then(function (result) {
       setBusy(false); say(''); done(result);
-    }, function (e) { setBusy(false); say(e.message, true); });
+    }, function (e) { setBusy(false); say(e.message, true); if (failed) failed(e.message); });
   }
 
   // Amounts: the number changes at once, and is saved in the background, one item at a time.
@@ -144,7 +154,7 @@
       saving = false; i.saved = sent;
       var fresh = s.items.filter(function (x) { return x.row === i.row && x.key === i.key; })[0];
       if (fresh) { i.alsoEquals = fresh.alsoEquals; i.guess = fresh.guess; i.rate = fresh.rate; }
-      state.grocery = s.grocery; state.check = s.check; state.meals = s.meals; drawGrocery(); drawMeals();
+      state.grocery = s.grocery; state.check = s.check; state.meals = s.meals; state.removed = s.removed; drawGrocery(); drawMeals(); drawHits();
       i.show();
       saveNext();
     }, function (e) {
@@ -225,13 +235,23 @@
         say(drafts.length ? 'When you are done shopping, check the cards at the top and tap Save.' : '');
       };
       var kids = [el('div', {}, [g.name, el('small', { textContent: g.note })])];
-      if (g.added && !g.staple) kids.push(el('button', { textContent: '×', ariaLabel: 'Take ' + g.name + ' off the grocery list', onclick: function () { call('removeFromList', [g.name], 'Saving…', load); } }));
-      if (g.recipe) kids.push(el('button', { className: 'word', textContent: 'Have it', ariaLabel: 'I already have ' + g.name, onclick: function () { call('haveIt', [g.name, true], 'Saving…', load); } }));
       if (g.guess) kids.push(el('button', { className: 'word', textContent: 'Check', ariaLabel: 'Check ' + g.name, onclick: function () { drawChecks(true); $('checks').scrollIntoView({ behavior: 'smooth', block: 'center' }); } }));
-      kids.push(bought);
+      kids.push(el('button', { className: 'word', textContent: 'Remove', ariaLabel: 'Take ' + g.name + ' off the grocery list', onclick: function () {
+        if (busy) return;
+        if (card) { drafts.splice(drafts.indexOf(card), 1); drawReview(); }
+        state.grocery = state.grocery.filter(function (x) { return x !== g; }); drawGrocery(); // gone at once; saved in the background
+        call('removeFromList', [g.name], 'Saving…', load, function () { state.grocery.push(g); drawGrocery(); });
+      } }), bought);
       return el('div', { className: 'item' }, kids);
     });
     $('grocery').replaceChildren.apply($('grocery'), rows.length ? rows : ['Nothing to buy right now.']);
+    var off = state.removed || [];
+    $('offbox').hidden = !off.length;
+    $('offbox').firstChild.textContent = 'Removed (' + off.length + ')';
+    $('off').replaceChildren.apply($('off'), off.map(function (g) {
+      return el('div', { className: 'item' }, [el('div', {}, [g.name, el('small', { textContent: g.note })]),
+        el('button', { className: 'word', textContent: 'Put back', ariaLabel: 'Put ' + g.name + ' back on the grocery list', onclick: function () { call('putBack', [g.name], 'Saving…', load); } })]);
+    }));
     if (busy) setBusy(true);
   }
   // Planned meals. What they miss is on the grocery list by itself.
@@ -249,7 +269,7 @@
     $('meals').replaceChildren.apply($('meals'), state.meals.map(function (m) {
       var change = function (what, value) { call('changeRecipe', [m.name, what, value], 'Saving…', load); };
       var late = m.day < today, by = function (s) { return m.ingredients.filter(function (x) { return x.status === s; }); };
-      var need = by('need'), check = by('check');
+      var need = by('need').filter(function (x) { return !x.off; }).concat(by('check').filter(function (x) { return x.listed; })), check = by('check').filter(function (x) { return !x.listed; }), off = by('need').filter(function (x) { return x.off; });
       var people = el('input', { type: 'number', min: 1, step: 1, inputMode: 'numeric', value: m.people });
       people.onchange = function () { if (Number(people.value) > 0) change('people', Number(people.value)); else people.value = m.people; };
       var day = el('select', { ariaLabel: 'Day for ' + m.name });
@@ -262,10 +282,12 @@
       if (late) kids.push(el('p', { textContent: 'Did you cook this?' }));
       if (need.length) kids.push(el('p', { textContent: 'On the grocery list: ' + names(need) }));
       if (check.length) kids.push(el('p', { textContent: 'Please check: ' + check.map(function (x) { return x.name + ' (needs ' + x.needs + '; ' + x.why + ')'; }).join(', ') }));
-      if (!need.length && !check.length) kids.push(el('p', { textContent: 'You have everything.' }));
+      if (off.length) kids.push(el('p', { textContent: 'You removed from the grocery list: ' + names(off) }));
+      if (!need.length && !check.length && !off.length) kids.push(el('p', { textContent: 'You have everything.' }));
       var all = el('details', { open: openMeal === m.name }, [el('summary', { textContent: 'All ingredients' })].concat(m.ingredients.map(function (x) {
-        var row = [el('div', {}, [x.name, el('small', { textContent: x.needs + ' · ' + (x.said ? 'you said you have it' : { have: 'you have it', need: 'on the grocery list', check: 'please check' }[x.status]) })])];
+        var row = [el('div', {}, [x.name, el('small', { textContent: x.needs + ' · ' + (x.said ? 'you said you have it' : x.off ? 'you removed it from the grocery list' : x.listed && x.status !== 'have' ? 'on the grocery list' : { have: 'you have it', need: 'on the grocery list', check: 'please check' }[x.status]) })])];
         if (x.said) row.push(el('button', { className: 'word', textContent: 'Need it', ariaLabel: 'I do need ' + x.name, onclick: function () { call('haveIt', [x.name, false], 'Saving…', load); } }));
+        if (x.off) row.push(el('button', { className: 'word', textContent: 'Need it', ariaLabel: 'I do need ' + x.name, onclick: function () { call('putBack', [x.name], 'Saving…', load); } }));
         row.push(el('button', { textContent: '×', ariaLabel: 'Leave ' + x.name + ' out of ' + m.name, onclick: function () { change('drop', x.name); } }));
         return el('div', { className: 'item' }, row);
       })));
@@ -279,7 +301,7 @@
     $('savedbox').hidden = !state.recipes.length;
     $('saved').replaceChildren.apply($('saved'), state.recipes.map(function (r) {
       return el('div', { className: 'item' }, [el('div', {}, [r.name, el('small', { textContent: r.cooked ? 'Last cooked ' + new Date(r.cooked).toLocaleDateString('en-US', { month: 'long', day: 'numeric' }) : 'Not cooked yet' })]),
-        el('button', { className: 'word', textContent: 'Plan', ariaLabel: 'Plan ' + r.name, onclick: function () { call('changeRecipe', [r.name, 'plan', 'any day'], 'Saving…', load); } }),
+        el('button', { className: 'word', textContent: 'What do I need?', ariaLabel: 'What do I need for ' + r.name, onclick: function () { ask('askSaved', [r.name], 'Checking what you have…'); } }),
         el('button', { textContent: '×', ariaLabel: 'Delete the recipe ' + r.name, onclick: function () { if (confirm('Delete the recipe for ' + r.name + '?')) call('changeRecipe', [r.name, 'delete'], 'Saving…', load); } })]);
     }));
     if (busy) setBusy(true);
@@ -300,21 +322,65 @@
     var hits = files.filter(function (f) { var t = (f.name + ' ' + f.folder).toLowerCase(); return words.every(function (w) { return t.indexOf(w) >= 0; }); });
     var rows = hits.slice(0, SHOWN).map(function (f) {
       return el('div', { className: 'item' }, [el('div', {}, [f.name, el('small', { textContent: f.folder })]),
-        el('button', { className: 'word', textContent: 'Plan', ariaLabel: 'Plan ' + f.name, onclick: function () { plan('planFile', [f.id, nextDays()], 'Reading your recipe…', function () { $('folderbox').open = false; }); } })]);
+        el('button', { className: 'word', textContent: 'What do I need?', ariaLabel: 'What do I need for ' + f.name, onclick: function () { ask('askFile', [f.id, nextDays()], 'Reading your recipe…', function () { $('folderbox').open = false; }); } })]);
     });
     rows.push(el('p', { textContent: !files.length ? 'There are no PDFs in your recipe folder.' : !hits.length ? 'No recipe has that name.' : hits.length > SHOWN ? 'Showing ' + SHOWN + ' of ' + hits.length + '. Type a name to find one.' : hits.length + (hits.length === 1 ? ' recipe' : ' recipes') }));
     $('files').replaceChildren.apply($('files'), rows);
     if (busy) setBusy(true);
   }
   function getFiles(again) { call('recipeFiles', [again], 'Looking in your recipe folder. This can take a minute…', function (list) { files = list; drawFiles(); }); }
-  function planDish(text, done) { plan('parseRecipe', [text, nextDays()], 'Working out the ingredients…', done); }
-  function plan(name, args, wait, done) {
+  function planDish(text, done) { ask('askDish', [text, nextDays()], 'Working out the ingredients…', done); }
+
+  // "What do I need for brownies?" Shows what there is and what is missing, and adds nothing until the person says so.
+  var asked = null, unticked = {};
+  function note(text, bad) { $('asked').replaceChildren(el('p', { className: 'ask', textContent: text, style: bad ? 'color:var(--bad)' : '' })); }
+  function ask(name, args, wait, done) {
+    if (busy) return;
+    asked = null; unticked = {}; note(wait); $('asked').scrollIntoView({ behavior: 'smooth', block: 'center' });
     call(name, args, wait, function (s) {
-      load(s); done();
-      var m = s.meals.filter(function (x) { return x.name === s.planned; })[0], n = m.ingredients.filter(function (x) { return x.status === 'need'; }).length;
-      say(m.name + ' is planned. ' + (n ? n + ' missing ' + (n === 1 ? 'ingredient is' : 'ingredients are') + ' on the grocery list.' : 'Nothing is missing.'));
-      $('meals').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
+      load(s); asked = s.asked; drawAsked(); if (done) done();
+      $('asked').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, function (message) { note(message, true); });
+  }
+  function drawAsked() {
+    if (!asked) { $('asked').replaceChildren(); return; }
+    var a = asked, by = function (s) { return a.ingredients.filter(function (x) { return x.status === s; }); };
+    var need = by('need'), check = by('check'), have = by('have'), go = el('button', { className: 'go' });
+    var people = el('input', { type: 'number', min: 1, step: 1, inputMode: 'numeric', value: a.people });
+    people.onchange = function () {
+      if (!(Number(people.value) > 0)) { people.value = a.people; return; }
+      call('askSaved', [a.name, Number(people.value)], 'Checking what you have…', function (s) { load(s); var day = a.day; asked = s.asked; asked.day = asked.day || day; drawAsked(); });
+    };
+    var isOn = function (x) { return unticked[x.name] === undefined ? x.status === 'need' : unticked[x.name]; };
+    var count = function () {
+      var n = need.concat(check).filter(isOn).length;
+      go.textContent = n ? 'Yes, add ' + (n === 1 ? 'it' : 'these ' + n) : 'Plan this meal';
+      question.textContent = n ? 'Add ' + (n === 1 ? 'the ticked item' : 'the ' + n + ' ticked items') + ' to the grocery list?' : 'Nothing to buy. Put it in your meals?';
+    };
+    var question = el('p', { style: 'margin-top:14px;font-weight:600' });
+    var row = function (x) {
+      var t = tick('', isOn(x), function (on) { unticked[x.name] = on; count(); });
+      t.append(el('span', {}, [x.name, el('small', { textContent: ' · ' + x.needs + (x.why ? '; ' + x.why : '') + (x.some ? '; you have some, but not enough' : '') + (x.listed ? '; already on the grocery list' : ''), })]));
+      return t;
+    };
+    var kids = [el('h3', { textContent: a.name + (/^\d/.test(a.day) ? ' on ' + dayText(new Date(a.day + 'T12:00')) : '') }), el('label', { className: 'limit' }, ['For', people, 'people'])];
+    if (need.length) kids.push(el('h4', { textContent: 'You need to buy' }), el('p', { textContent: 'Untick anything you already have.', style: 'margin:0;font-size:14px;color:var(--soft)' }));
+    kids = kids.concat(need.map(row));
+    if (check.length) kids.push(el('h4', { textContent: 'You may need more. Tick it to buy it' }));
+    kids = kids.concat(check.map(row));
+    if (have.length) kids.push(el('h4', { textContent: 'You already have' }), el('p', { textContent: have.map(function (x) { return x.name + (x.needs === 'a little' ? '' : ' (needs ' + x.needs + ')'); }).join(', ') }));
+    go.onclick = function () {
+      var names = function (list, on) { return list.filter(function (x) { return isOn(x) === on; }).map(function (x) { return x.name; }); };
+      var n = names(need.concat(check), true).length;
+      call('addDish', [a.name, a.day || null, names(need, false), names(check, true)], 'Saving…', function (s) {
+        asked = null; load(s);
+        note(a.name + ' is in your meals. ' + (n ? n + (n === 1 ? ' item is' : ' items are') + ' on the grocery list.' : ''));
+      });
+    };
+    kids.push(question, el('div', { className: 'row' }, [go, el('button', { textContent: 'No, just looking', onclick: function () { asked = null; drawAsked(); } })]));
+    count();
+    $('asked').replaceChildren(el('div', { className: 'card' }, kids));
+    if (busy) setBusy(true);
   }
 
   function drawChecks(open) {
@@ -384,16 +450,26 @@
     if ((n > 0 && n <= 1) || state.counted.indexOf(unit) < 0) return unit;
     return unit + (/(x|ch)$/.test(unit) ? 'es' : 's');
   }
+  // Categories fold away. The phone remembers which ones are closed.
+  var folded = {};
+  try { folded = JSON.parse(localStorage.getItem('folded')) || {}; } catch (e) {}
+  function keepFolded() { try { localStorage.setItem('folded', JSON.stringify(folded)); } catch (e) {} }
   function drawList() {
     var order = state.categories.slice();
     state.items.forEach(function (i) { if (order.indexOf(i.category) < 0) order.push(i.category); });
-    var out = [], gone = [], keepOpen = $('gone') && $('gone').open;
+    var out = [], shown = [], gone = [], keepOpen = $('gone') && $('gone').open;
     order.concat([null]).forEach(function (c) { // null: everything that is used up, at the end
       var items = state.items.filter(function (i) { return c === null ? !i.saved : i.saved && i.category === c; })
         .sort(function (a, b) { return a.name.localeCompare(b.name); });
       var into = c === null ? gone : out;
-      if (c && items.length) out.push(el('h3', { textContent: c }));
-      items.forEach(function (i) {
+      if (c && items.length) {
+        shown.push(c);
+        var head = el('button', { className: 'cat', onclick: function () { if (folded[c]) delete folded[c]; else folded[c] = 1; keepFolded(); drawList(); } }, [c, el('span', { textContent: items.length })]);
+        head.setAttribute('aria-expanded', !folded[c]);
+        out.push(head);
+      }
+      items.forEach(function (i) { i.show = function () {}; i.node = null; }); // until the row is drawn
+      (c && folded[c] ? [] : items).forEach(function (i) {
         var panel = null, small = el('small'), input = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal' });
         i.show = function () {
           var each = i.packageSize ? i.packageSize + ' ' + i.packageUnit : '';
@@ -417,18 +493,63 @@
         if (counted) row.push(el('button', { textContent: '−', ariaLabel: 'One less ' + i.name, onclick: function () { setAmount(i, Math.max(0, i.amount - 1), 'step'); } }));
         row.push(input);
         if (counted) row.push(el('button', { textContent: '+', ariaLabel: 'One more ' + i.name, onclick: function () { setAmount(i, i.amount + 1, 'step'); } }));
-        into.push(el('div', { className: 'item' }, row));
+        i.node = el('div', { className: 'item' }, row);
+        into.push(i.node);
         if (openKey === i.key) { panel = drawPanel(i); into.push(panel); }
       });
     });
     if (gone.length) out.push(el('details', { id: 'gone', open: keepOpen }, [el('summary', { textContent: 'Used up' })].concat(gone)));
     $('list').replaceChildren.apply($('list'), out.length ? out : ['Nothing yet. Add your first items above.']);
+    var open = shown.some(function (c) { return !folded[c]; });
+    $('foldall').hidden = !shown.length;
+    $('foldall').textContent = open ? 'Close all categories' : 'Open all categories';
+    $('foldall').onclick = function () { shown.forEach(function (c) { if (open) folded[c] = 1; else delete folded[c]; }); keepFolded(); drawList(); };
+    if (busy) setBusy(true);
+    drawHits();
+  }
+  // Search: every word must start a word of the name, or of the category. "bean" finds "beans".
+  function stem(w) { return w.length < 4 || /ss$/.test(w) ? w : w.replace(/ies$/, 'y').replace(/(o|x|ch|sh)es$/, '$1').replace(/s$/, ''); }
+  function wordsOf(t) { return t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean); }
+  function fits(text, query) {
+    var words = wordsOf(text);
+    return query.every(function (q) { return words.some(function (w) { return w.indexOf(q) === 0 || stem(w).indexOf(stem(q)) === 0; }); });
+  }
+  function amountText(i) {
+    if (!i.amount) return 'none left';
+    var part = i.amount % 1 && state.counted.indexOf(i.unit) >= 0 && i.unit !== 'piece';
+    return (part && rough(i) && i.amount < 1 ? (i.amount <= 0.25 ? 'low, ' : '') + 'an open ' + i.unit : i.amount + ' ' + (i.unit === 'piece' ? '' : plural(i.amount, i.unit))).trim() + (i.packageSize ? ', ' + i.packageSize + ' ' + i.packageUnit + (i.amount === 1 ? '' : ' each') : '');
+  }
+  function drawHits() {
+    var query = wordsOf($('search').value);
+    if (!query.length || !state) { $('hits').replaceChildren(); return; }
+    var byName = state.items.filter(function (i) { return fits(i.name, query); });
+    var hits = byName.concat(state.items.filter(function (i) { return byName.indexOf(i) < 0 && fits(i.category, query); }))
+      .sort(function (a, b) { return !a.amount - !b.amount; });
+    var out = hits.slice(0, 20).map(function (i) {
+      return el('div', { className: 'item' }, [el('div', {}, [el('button', { className: 'name', ariaLabel: i.name + ', ' + amountText(i) + '. Show it in the list', onclick: function () { jump(i); } }, [el('b', { textContent: amountText(i) }), ' · ' + i.name, el('small', { textContent: i.category })])])]);
+    });
+    if (hits.length > 20) out.push(el('p', { textContent: 'And ' + (hits.length - 20) + ' more. Type another word.' }));
+    var typed = $('search').value.trim(), listed = state.grocery.filter(function (g) { return fits(g.name, query); });
+    if (!hits.length) out.push(el('p', { textContent: 'You have no ' + typed + '.' }));
+    if (listed.length) out.push(el('p', { textContent: 'On the grocery list: ' + listed.map(function (g) { return g.name; }).join(', ') }));
+    else if (!hits.some(function (i) { return i.amount; })) out.push(el('button', { textContent: 'Add to the grocery list', onclick: function () { call('addToList', [hits.length ? hits[0].name : typed, null, ''], 'Saving…', load); } }));
+    $('hits').replaceChildren.apply($('hits'), out);
+    if (busy) setBusy(true);
+  }
+  function jump(i) {
+    if (i.saved) { delete folded[i.category]; keepFolded(); }
+    openKey = i.key; drawList();
+    if (!i.saved && $('gone')) $('gone').open = true;
+    if (i.node) i.node.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
   function drawUsage(u) {
     $('usage').textContent = 'Claude cost this month: $' + u.spent.toFixed(2) + ' of $' + u.cap + (u.spent >= u.warnAt ? '. You are close to your cap.' : '');
     $('usage').className = u.spent >= u.warnAt ? 'warn' : '';
   }
-  function load(s) { state = s; s.items.forEach(function (i) { i.saved = i.amount; }); drawList(); drawMeals(); drawGrocery(); drawChecks(false); drawUsage(s.usage); }
+  function load(s) {
+    if (!$('buyunit').options.length) $('buyunit').append.apply($('buyunit'), [el('option', { value: '', textContent: 'No unit' })].concat(s.counted.concat(s.measured).filter(function (u) { return u !== 'piece'; }).map(function (u) { return el('option', { value: u, textContent: u }); })));
+    if (/^https:\/\/docs\.google\.com\//.test(s.sheet)) { $('sheet').href = s.sheet; $('sheet').hidden = false; }
+    state = s; s.items.forEach(function (i) { i.saved = i.amount; }); drawList(); drawMeals(); drawGrocery(); drawChecks(false); drawUsage(s.usage); }
 
   // Speak: records on the phone, and a speech model running inside this page writes the words.
   // The recording never leaves the phone. The model runs in a worker, which cannot see the private link.
@@ -618,7 +739,7 @@
   $('clear').onclick = function () { drafts = []; drawReview(); drawGrocery(); };
   $('addbuy').onsubmit = function (e) {
     e.preventDefault();
-    if ($('buy').value.trim()) call('addToList', [$('buy').value], 'Saving…', function (s) { $('buy').value = ''; load(s); });
+    if ($('buy').value.trim()) call('addToList', [$('buy').value, $('howmany').value, $('buyunit').value], 'Saving…', function (s) { $('buy').value = $('howmany').value = $('buyunit').value = ''; load(s); $('buy').focus(); });
   };
   $('addmeal').onsubmit = function (e) {
     e.preventDefault();
@@ -626,6 +747,8 @@
   };
   $('folderbox').ontoggle = function () { if ($('folderbox').open && !files) getFiles(false); };
   $('find').oninput = drawFiles;
+  $('search').oninput = drawHits;
+  $('dish').onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('addmeal').requestSubmit(); } };
   $('rescan').onclick = function () { getFiles(true); };
   $('check').onclick = function () { call('getState', [], 'Checking…', function (s) { load(s); drawChecks(true); }); };
   $('refresh').onclick = function () { call('getState', [], 'Loading…', load); };
