@@ -43,6 +43,10 @@
   #hits button.name::before { content:none; } #hits > p { margin:8px 0; } #search { margin-bottom:4px; } #searchbox { margin-bottom:18px; }
   #addbuy { display:grid; grid-template-columns:1fr 1fr auto; } #addbuy #buy { grid-column:1/-1; }
   #asked h3 { margin:0; font-size:18px; color:var(--ink); } #asked h4 { margin:14px 0 2px; font-size:15px; } #asked p { margin:6px 0 0; } #asked label.tick small { color:var(--soft); }
+  #talk { max-height:65vh; overflow-y:auto; } #talk:empty { display:none; }
+  .me,.claude { border-radius:12px; padding:10px 12px; margin-top:10px; white-space:pre-wrap; overflow-wrap:anywhere; } .me { background:#dcebe2; margin-left:15%; } .claude { background:var(--card); border:1px solid var(--line); margin-right:5%; }
+  .claude.bad { color:var(--bad); } #talk .card { margin-right:5%; } #talk h3 { margin:0; font-size:16px; color:var(--ink); } #talk ul { margin:6px 0; padding-left:20px; } #talk small { color:var(--soft); } #talk a { color:var(--go); }
+  #chat { margin-top:10px; } #chat textarea { min-height:64px; } #chatmsg { min-height:24px; margin:8px 0 0; } #chatmsg.bad { color:var(--bad); }
   .top { display:flex; justify-content:space-between; align-items:center; margin-top:28px; } .top h2 { margin:0; }
 </style>
 </head>
@@ -63,6 +67,11 @@
     <div id="cards"></div>
     <div class="row"><button class="go" id="save">Save</button><button id="clear">Cancel</button></div>
   </section>
+  <div class="top"><h2>Plan meals and snacks</h2><button id="forget" hidden>Start over</button></div>
+  <div id="talk" aria-live="polite"></div>
+  <form id="chat"><label for="ask">Ask for ideas. I look at your food and your recipes.</label><textarea id="ask" placeholder="Help me think of three meals for this week. What snack can I eat now?"></textarea>
+    <div class="row"><button class="go">Send</button><button type="button" id="speakask">Speak</button></div></form>
+  <p id="chatmsg" role="status"></p>
   <h2>Meals</h2>
   <form id="addmeal"><label for="dish">What do you want to make?</label><textarea id="dish" rows="1" placeholder="Brownies, or paste a recipe"></textarea><div class="row"><button class="go">What do I need?</button></div></form>
   <div id="asked" aria-live="polite"></div>
@@ -98,7 +107,7 @@
   function setBusy(on) {
     busy = on;
     document.querySelectorAll('button,.item input').forEach(function (b) { b.disabled = on; });
-    if (voice && (voice.writing || voice.finishing)) $('speak').disabled = true;
+    if (voice && (voice.writing || voice.finishing)) voice.button.disabled = true;
   }
   /** Sends one request. Gives the result, or an error whose message can be shown. */
   function post(name, args, evenIfClosed) {
@@ -110,7 +119,7 @@
     }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
-  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved'], sheetTimer = null;
+  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'chat'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
   function tellNow() { clearTimeout(sheetTimer); sheetTimer = null; post('refreshSheet', [], true).catch(function () {}); }
   /** A request the person waits for. Changed amounts are saved first, so the answer cannot undo them. */
@@ -342,6 +351,52 @@
       $('asked').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, function (message) { note(message, true); });
   }
+  /** Several dishes as one meal: the same food in two dishes is shown once. */
+  function together(meal, parts) {
+    var order = ['have', 'check', 'need'], list = [];
+    parts.forEach(function (p) {
+      p.ingredients.forEach(function (x) {
+        var same = list.filter(function (y) { return y.name.toLowerCase() === x.name.toLowerCase(); })[0];
+        if (!same) { list.push(Object.assign({}, x)); return; }
+        if (x.needs !== 'a little') same.needs = same.needs === 'a little' ? x.needs : same.needs + ' + ' + x.needs;
+        if (order.indexOf(x.status) > order.indexOf(same.status)) { same.status = x.status; same.why = x.why; }
+        same.some = same.some || x.some; same.listed = same.listed || x.listed;
+      });
+    });
+    return { name: meal.name, day: meal.day || '', people: meal.people || parts[0].people, ingredients: list, parts: parts, meal: meal };
+  }
+  /** Works out what each dish of a meal from the chat needs, for the same number of people. */
+  function askMeal(meal, people) {
+    if (busy) return;
+    var wait = 'Working out what you need for ' + meal.name + '. This can take half a minute…', last;
+    people = people || meal.people || 2;
+    asked = null; unticked = {}; setBusy(true); note(wait); $('asked').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    amountsSaved().then(function () {
+      return Promise.all(meal.dishes.map(function (d) {
+        return (d.known || d.saved ? post('askSaved', [d.known || d.saved, people]) : d.file ? post('askFile', [d.file, nextDays()]) : post('askDish', [d.dish + ', for ' + people + ' people', nextDays()])).then(function (s) {
+          d.known = s.asked.name;
+          return s.asked.people === people ? s : post('askSaved', [d.known, people]);
+        }).then(function (s) { last = s; return s.asked; });
+      }));
+    }).then(function (parts) {
+      var seen = {};
+      parts = parts.filter(function (p) { if (seen[p.name]) return false; seen[p.name] = true; return true; });
+      setBusy(false); load(last); keepTalk();
+      asked = together(Object.assign({}, meal, { people: people }), parts); asked.from = meal; drawAsked();
+      $('asked').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, function (e) { meal.dishes.forEach(function (d) { delete d.known; }); setBusy(false); note(e.message, true); });
+  }
+  /** Plans every dish of the meal, one after the other. */
+  function addMeal(a, have, buy) {
+    setBusy(true); note('Saving…');
+    var last, day = /^\d/.test(a.day) ? a.day : null;
+    a.parts.reduce(function (before, p) {
+      return before.then(function () { return post('addDish', [p.name, day, have, buy]); }).then(function (s) { last = s; });
+    }, amountsSaved()).then(function () {
+      setBusy(false); asked = null; a.from.planned = true; keepTalk(); load(last); drawTalk(true);
+      note(a.name + ' is in your meals. What is missing is on the grocery list.');
+    }, function (e) { setBusy(false); if (last) load(last); note(e.message, true); });
+  }
   function drawAsked() {
     if (!asked) { $('asked').replaceChildren(); return; }
     var a = asked, by = function (s) { return a.ingredients.filter(function (x) { return x.status === s; }); };
@@ -349,6 +404,7 @@
     var people = el('input', { type: 'number', min: 1, step: 1, inputMode: 'numeric', value: a.people });
     people.onchange = function () {
       if (!(Number(people.value) > 0)) { people.value = a.people; return; }
+      if (a.parts) { askMeal(a.from, Number(people.value)); return; }
       call('askSaved', [a.name, Number(people.value)], 'Checking what you have…', function (s) { load(s); var day = a.day; asked = s.asked; asked.day = asked.day || day; drawAsked(); });
     };
     var isOn = function (x) { return unticked[x.name] === undefined ? x.status === 'need' : unticked[x.name]; };
@@ -364,6 +420,7 @@
       return t;
     };
     var kids = [el('h3', { textContent: a.name + (/^\d/.test(a.day) ? ' on ' + dayText(new Date(a.day + 'T12:00')) : '') }), el('label', { className: 'limit' }, ['For', people, 'people'])];
+    if (a.parts && a.parts.length > 1) kids.push(el('p', { textContent: a.parts.map(function (p) { return p.name; }).join(' + ') }));
     if (need.length) kids.push(el('h4', { textContent: 'You need to buy' }), el('p', { textContent: 'Untick anything you already have.', style: 'margin:0;font-size:14px;color:var(--soft)' }));
     kids = kids.concat(need.map(row));
     if (check.length) kids.push(el('h4', { textContent: 'You may need more. Tick it to buy it' }));
@@ -372,6 +429,7 @@
     go.onclick = function () {
       var names = function (list, on) { return list.filter(function (x) { return isOn(x) === on; }).map(function (x) { return x.name; }); };
       var n = names(need.concat(check), true).length;
+      if (a.parts) { addMeal(a, names(need, false), names(check, true)); return; }
       call('addDish', [a.name, a.day || null, names(need, false), names(check, true)], 'Saving…', function (s) {
         asked = null; load(s);
         note(a.name + ' is in your meals. ' + (n ? n + (n === 1 ? ' item is' : ' items are') + ' on the grocery list.' : ''));
@@ -381,6 +439,70 @@
     count();
     $('asked').replaceChildren(el('div', { className: 'card' }, kids));
     if (busy) setBusy(true);
+  }
+
+  // The chat. It can suggest; the buttons under an answer do the rest. The phone remembers the talk.
+  var talk = [];
+  try { talk = JSON.parse(localStorage.getItem('talk')) || []; } catch (e) {}
+  function keepTalk() { talk = talk.slice(-40); try { localStorage.setItem('talk', JSON.stringify(talk)); } catch (e) {} }
+  function sayChat(text, bad) { $('chatmsg').textContent = text; $('chatmsg').className = bad ? 'bad' : ''; }
+  function onList(name) { return state && state.grocery.some(function (g) { return g.name.toLowerCase() === name.toLowerCase(); }); }
+  function buyText(b) { return b.name + (b.amount ? ', ' + b.amount + ' ' + (b.unit === 'piece' ? '' : plural(b.amount, b.unit)) : '').trimEnd(); }
+  function addBuy(b) { return post('addToList', [b.name, b.amount, b.amount ? b.unit : '', b.category]); }
+  function drawTalk(stay) {
+    var out = [];
+    $('forget').hidden = !talk.length;
+    talk.forEach(function (t) {
+      out.push(el('div', { className: t.role === 'user' ? 'me' : 'claude', textContent: t.text }));
+      (t.meals || []).forEach(function (m) {
+        var info = [m.day ? dayText(new Date(m.day + 'T12:00')) : '', m.people ? 'for ' + m.people : ''].filter(Boolean).join(', ');
+        out.push(el('div', { className: 'card' }, [el('h3', { textContent: m.name }), el('small', { textContent: (info ? info + '. ' : '') + m.why }),
+          el('ul', {}, m.dishes.map(function (d) {
+            var where = !d.recipe ? [] : [' · ', d.file ? el('a', { href: 'https://drive.google.com/file/d/' + encodeURIComponent(d.file) + '/view', target: '_blank', rel: 'noopener noreferrer', textContent: 'your recipe' }) : 'your saved recipe'];
+            return el('li', {}, [d.dish].concat(where));
+          })),
+          m.planned ? el('small', { textContent: 'In your meals ✓' }) : el('button', { textContent: 'What do I need?', ariaLabel: 'What do I need for ' + m.name, onclick: function () { askMeal(m); } })]));
+      });
+      if (t.buy && t.buy.length) out.push(el('div', { className: 'card' }, [el('h3', { textContent: 'Worth buying' })].concat(t.buy.map(function (b) {
+        var there = b.done || onList(b.name);
+        return el('div', { className: 'item' }, [el('div', {}, [buyText(b), el('small', { textContent: b.why })]), there ? el('small', { textContent: 'On the list ✓' })
+          : el('button', { className: 'word', textContent: 'Add', ariaLabel: 'Add ' + b.name + ' to the grocery list', onclick: function () {
+            if (busy) return;
+            setBusy(true); sayChat('Saving…');
+            amountsSaved().then(function () { return addBuy(b); }).then(function (s) { setBusy(false); sayChat(''); b.done = true; keepTalk(); load(s); drawTalk(true); }, function (e) { setBusy(false); sayChat(e.message, true); });
+          } })]);
+      }))));
+    });
+    var at = $('talk').scrollTop;
+    $('talk').replaceChildren.apply($('talk'), out);
+    if (stay) $('talk').scrollTop = at;
+    else {
+      var mine = $('talk').querySelectorAll('.me'), newest = mine[mine.length - 1];
+      if (newest) $('talk').scrollTop = newest.offsetTop - $('talk').offsetTop; // the newest question on top, its answer below it
+    }
+    if (busy) setBusy(true);
+  }
+  /** What Claude gets back of its own answers: the words, and the meals and things to buy that were cards. */
+  function told(t) {
+    return { role: t.role, text: t.text + (t.meals && t.meals.length ? '\nMeals: ' + t.meals.map(function (m) { return m.name + ' (' + m.dishes.map(function (d) { return d.dish; }).join('; ') + ')' + (m.planned ? ', planned' : ''); }).join(' | ') : '') +
+      (t.buy && t.buy.length ? '\nWorth buying: ' + t.buy.map(buyText).join('; ') : '') };
+  }
+  function send() {
+    var text = $('ask').value.trim();
+    if (!text || busy || !state) return;
+    if (voice) { sayChat(voice.writing || voice.finishing ? 'One moment, still writing what you said.' : 'Tap Stop first.'); return; }
+    talk.push({ role: 'user', text: text }); $('ask').value = ''; drawTalk();
+    $('heard').hidden = true; setBusy(true); sayChat('Looking at your food and recipes…');
+    amountsSaved().then(function () { return post('chat', [talk.slice(-20).map(told), nextDays()]); }).then(function (r) {
+      var last = null, now = r.buy.filter(function (b) { return b.now; });
+      drawUsage(r.usage);
+      talk.push({ role: 'assistant', text: r.reply, meals: r.meals, buy: r.buy }); keepTalk(); drawTalk();
+      return now.reduce(function (before, b) { return before.then(function () { return addBuy(b); }).then(function (s) { last = s; b.done = true; }); }, Promise.resolve())
+        .then(function () { setBusy(false); sayChat(''); if (last) { load(last); keepTalk(); drawTalk(true); } },
+          function (e) { setBusy(false); if (last) load(last); keepTalk(); drawTalk(true); sayChat('Not everything got on the grocery list. ' + e.message, true); });
+    }, function (e) { // the message goes back in the box, so nobody has to type it again
+      setBusy(false); talk.pop(); keepTalk(); drawTalk(); $('ask').value = text; sayChat(e.message, true);
+    });
   }
 
   function drawChecks(open) {
@@ -549,7 +671,7 @@
   function load(s) {
     if (!$('buyunit').options.length) $('buyunit').append.apply($('buyunit'), [el('option', { value: '', textContent: 'No unit' })].concat(s.counted.concat(s.measured).filter(function (u) { return u !== 'piece'; }).map(function (u) { return el('option', { value: u, textContent: u }); })));
     if (/^https:\/\/docs\.google\.com\//.test(s.sheet)) { $('sheet').href = s.sheet; $('sheet').hidden = false; }
-    state = s; s.items.forEach(function (i) { i.saved = i.amount; }); drawList(); drawMeals(); drawGrocery(); drawChecks(false); drawUsage(s.usage); }
+    state = s; s.items.forEach(function (i) { i.saved = i.amount; }); drawList(); drawMeals(); drawGrocery(); drawChecks(false); drawTalk(true); drawUsage(s.usage); }
 
   // Speak: records on the phone, and a speech model running inside this page writes the words.
   // The recording never leaves the phone. The model runs in a worker, which cannot see the private link.
@@ -589,7 +711,7 @@
     return modelReady;
   }
   function sayWriting() {
-    say(loadedMb ? 'Getting voice typing ready. This big download happens only the first time (' + loadedMb + ' MB so far)…' : 'Writing what you said. This can take several seconds…');
+    voice.say(loadedMb ? 'Getting voice typing ready. This big download happens only the first time (' + loadedMb + ' MB so far)…' : 'Writing what you said. This can take several seconds…');
   }
   function transcribe(audio) {
     return loadModel().then(function () {
@@ -622,7 +744,7 @@
   }
   function endVoice(v, text, bad) {
     if (voice !== v) return; // cancelled meanwhile
-    voice = null; $('speak').textContent = 'Speak'; $('speak').disabled = busy; say(text || '', bad);
+    voice = null; v.button.textContent = 'Speak'; v.button.disabled = busy; v.say(text || '', bad);
   }
   function release(v) { clearTimeout(v.timer); if (v.stream) v.stream.getTracks().forEach(function (t) { t.stop(); }); }
   function stopListening() {
@@ -631,9 +753,9 @@
     if (v.recorder && v.recorder.state !== 'inactive') v.recorder.stop();
   }
   function writeDown(v, blob) {
-    v.writing = true; $('speak').textContent = 'Writing…'; $('speak').disabled = true; sayWriting();
+    v.writing = true; v.button.textContent = 'Writing…'; v.button.disabled = true; sayWriting();
     if ($('replay').src) URL.revokeObjectURL($('replay').src);
-    $('replay').src = URL.createObjectURL(blob); $('heard').hidden = false;
+    $('replay').src = URL.createObjectURL(blob); v.after.after($('heard')); $('heard').hidden = false;
     prepare(blob, v).then(function (audio) {
       if (audio === 'faint') {
         endVoice(v, 'Your voice came through too faintly to understand. Hold the phone closer, then tap Speak and try again.', true);
@@ -646,9 +768,9 @@
         text = text.replace(/\[[^\]]*\]|\([^)]*\)/g, '').replace(/(^|[,.] )\s*(\d+)[.] +(?=[A-Za-z])/g, '$1$2 ').trim().replace(/\.$/, '');
         if (/^(you|bye|thank you|thanks for watching)[.!]*$/i.test(text)) text = ''; // what Whisper writes when it hears nothing
         if (!text) { endVoice(v, 'I could not make out any words. Tap Speak and try again.', true); return; }
-        var before = $('text').value.trim();
-        $('text').value = before ? before + ', ' + text : text;
-        endVoice(v, 'Check the words, then tap Read my items.');
+        var before = v.box.value.trim();
+        v.box.value = before ? before + (v.box === $('ask') ? ' ' : ', ') + text : text;
+        endVoice(v, 'Check the words, then tap ' + (v.box === $('ask') ? 'Send.' : 'Read my items.'));
       });
     }).catch(function (e) {
       endVoice(v, e.message === 'load' ? 'Voice typing could not be downloaded. Check your connection and tap Speak again.'
@@ -657,15 +779,15 @@
   }
   function finishRecording(v) {
     if (!v.recorder || v.finishing) return;
-    v.finishing = true; v.tapAt = (Date.now() - v.began) / 1000; $('speak').textContent = 'Writing…'; $('speak').disabled = true;
+    v.finishing = true; v.tapAt = (Date.now() - v.began) / 1000; v.button.textContent = 'Writing…'; v.button.disabled = true;
     // Keep recording for a moment, so a quick tap on Stop does not cut off the last word.
     setTimeout(function () { if (v.recorder.state === 'recording') v.recorder.stop(); }, 500);
   }
-  $('speak').onclick = function () {
-    if (voice) { finishRecording(voice); return; }
-    if (!navigator.mediaDevices || !window.MediaRecorder) { say('This browser cannot record. Open this page in Chrome.', true); return; }
-    var v = voice = {};
-    say('Starting the microphone…');
+  function speakInto(button, box, tell, after) {
+    if (voice) { if (voice.button === button) finishRecording(voice); else tell('Tap Stop at the other box first.'); return; }
+    if (!navigator.mediaDevices || !window.MediaRecorder) { tell('This browser cannot record. Open this page in Chrome.', true); return; }
+    var v = voice = { button: button, box: box, say: tell, after: after };
+    tell('Starting the microphone…');
     navigator.mediaDevices.getUserMedia({ audio: MIC }).then(function (stream) {
       v.stream = stream;
       if (voice !== v) { release(v); return; }
@@ -674,14 +796,16 @@
       rec.onstop = function () { release(v); if (voice === v) writeDown(v, new Blob(parts, { type: rec.mimeType })); };
       rec.start(); v.began = Date.now();
       v.timer = setTimeout(function () { if (rec.state === 'recording') rec.stop(); }, MAX_SECONDS * 1000);
-      $('speak').textContent = 'Stop'; say('Recording. Say your items, then tap Stop.');
+      button.textContent = 'Stop'; tell(box === $('ask') ? 'Recording. Say what you want, then tap Stop.' : 'Recording. Say your items, then tap Stop.');
       loadModel().catch(function () {}); // gets ready while the person talks
     }).catch(function (e) {
       release(v);
       endVoice(v, e.name === 'NotAllowedError' ? 'The microphone is blocked. Allow it for this page in your browser settings, then tap Speak again.'
         : 'The microphone could not start. Close other apps that use it and try again.', true);
     });
-  };
+  }
+  $('speak').onclick = function () { speakInto($('speak'), $('text'), say, $('msg')); };
+  $('speakask').onclick = function () { speakInto($('speakask'), $('ask'), sayChat, $('chatmsg')); };
 
   // Photos: shrink on the phone, then send to be read. The app does not keep the photo.
   function shrink(file, done, failed) {
@@ -745,6 +869,9 @@
     e.preventDefault();
     if ($('dish').value.trim()) planDish($('dish').value, function () { $('dish').value = ''; });
   };
+  $('chat').onsubmit = function (e) { e.preventDefault(); send(); };
+  $('ask').onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('chat').requestSubmit(); } };
+  $('forget').onclick = function () { talk = []; keepTalk(); drawTalk(); sayChat(''); };
   $('folderbox').ontoggle = function () { if ($('folderbox').open && !files) getFiles(false); };
   $('find').oninput = drawFiles;
   $('search').oninput = drawHits;
@@ -753,7 +880,7 @@
   $('check').onclick = function () { call('getState', [], 'Checking…', function (s) { load(s); drawChecks(true); }); };
   $('refresh').onclick = function () { call('getState', [], 'Loading…', load); };
   try { drafts = JSON.parse(localStorage.getItem('drafts')) || []; } catch (e) { drafts = []; }
-  if (/^[\w-]{20,}$/.test(appId)) call('getState', [], 'Loading…', function (s) { load(s); drawReview(); });
+  if (/^[\w-]{20,}$/.test(appId)) call('getState', [], 'Loading…', function (s) { load(s); drawReview(); drawTalk(); });
   else { setBusy(true); $('list').textContent = ''; say('This link is incomplete. Open the full private link.', true); }
 </script>
 </body>
