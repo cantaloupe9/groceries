@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Groceries</title>
+<style>
+  :root { --ink:#1f2a24; --soft:#5b6a61; --line:#d5ddd7; --bg:#f4f7f4; --card:#fff; --go:#1f6b45; --ask:#fff4d6; --bad:#a32a1c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif; }
+  main { max-width:640px; margin:0 auto; padding:16px 16px 64px; }
+  h1 { font-size:24px; margin:0 0 12px; } h2 { font-size:19px; margin:28px 0 8px; } h3 { font-size:15px; margin:18px 0 4px; color:var(--soft); }
+  label { font-size:14px; color:var(--soft); display:block; min-width:0; }
+  textarea,input,select,button { font:inherit; font-size:16px; color:inherit; border:1px solid var(--line); border-radius:8px; background:var(--card); padding:10px; min-height:44px; }
+  textarea,input,select { width:100%; } textarea { min-height:88px; }
+  :focus-visible { outline:3px solid #7fb89a; outline-offset:1px; }
+  button { cursor:pointer; } button:disabled { opacity:.5; cursor:default; }
+  .go { background:var(--go); border-color:var(--go); color:#fff; font-weight:600; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin-top:10px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px; } .wide { grid-column:1/-1; }
+  .ask { background:var(--ask); border-radius:8px; padding:8px 10px; margin-bottom:8px; }
+  .item { display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--line); }
+  .item > div:first-child { flex:1; min-width:0; overflow-wrap:anywhere; } .item small { display:block; color:var(--soft); }
+  .item input { width:72px; text-align:center; } .item button { width:44px; padding:0; }
+  #msg { min-height:24px; margin:10px 0 0; } #msg.bad { color:var(--bad); }
+  #usage { font-size:14px; color:var(--soft); } #usage.warn { color:var(--bad); font-weight:600; }
+  .top { display:flex; justify-content:space-between; align-items:center; margin-top:28px; } .top h2 { margin:0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Groceries</h1>
+  <label for="text">What do you want to add? Type it, or tap the microphone on your keyboard.</label>
+  <textarea id="text" placeholder="Three 16 oz cans of black beans, a 2 kg bag of flour, 4 onions"></textarea>
+  <div class="row"><button class="go" id="read">Read my items</button><button id="hand">Add by hand</button></div>
+  <p id="msg" role="status"></p>
+  <section id="review" hidden>
+    <h2>Check these before saving</h2>
+    <div id="cards"></div>
+    <div class="row"><button class="go" id="save">Save</button><button id="clear">Cancel</button></div>
+  </section>
+  <div class="top"><h2>What you have</h2><button id="refresh">Refresh</button></div>
+  <div id="list">Loading…</div>
+  <p id="usage"></p>
+</main>
+<script>
+  var $ = function (id) { return document.getElementById(id); };
+  var state = null, drafts = [], busy = false;
+  var appId = location.hash.slice(1); // the private part of the link; it is never sent to the page's host
+
+  function el(tag, props, kids) {
+    var n = Object.assign(document.createElement(tag), props || {});
+    (kids || []).forEach(function (k) { n.append(k); });
+    return n;
+  }
+  function say(text, bad) { $('msg').textContent = text; $('msg').className = bad ? 'bad' : ''; }
+  function setBusy(on) {
+    busy = on;
+    document.querySelectorAll('button,.item input').forEach(function (b) { b.disabled = on; });
+  }
+  function call(name, args, wait, done) {
+    if (busy) return;
+    setBusy(true); say(wait);
+    var failed = function (text) {
+      setBusy(false); say(text, true);
+      if (state) drawList(); // put back any amount that was not saved
+    };
+    // credentials: 'omit' keeps Google accounts out of the request, so several accounts cause no trouble.
+    fetch('https://script.google.com/macros/s/' + appId + '/exec', {
+      method: 'POST', credentials: 'omit', body: JSON.stringify({ name: name, args: args })
+    }).then(function (r) { return r.json(); }).then(function (a) {
+      if (!a.ok) { failed(a.error); return; }
+      setBusy(false); say(''); done(a.result);
+    }, function () { failed('Could not reach the grocery list. Check your connection and tap Refresh.'); });
+  }
+  function options(select, list, value) {
+    list.forEach(function (v) { select.append(el('option', { value: v, textContent: v || 'not set' })); });
+    select.value = value === null || value === undefined ? '' : value;
+    return select;
+  }
+  function field(text, input, wide) { return el('label', { className: wide ? 'wide' : '' }, [text, input]); }
+
+  function drawReview() {
+    $('review').hidden = !drafts.length;
+    $('cards').replaceChildren.apply($('cards'), drafts.map(function (d, i) {
+      var bind = function (input, prop, number) {
+        input.oninput = function () { d[prop] = number && input.value !== '' ? Number(input.value) : input.value; };
+        return input;
+      };
+      var number = function (prop) {
+        return bind(el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: d[prop] === null ? '' : d[prop] }), prop, true);
+      };
+      var unit = options(el('select'), state.counted.concat(state.measured), d.unit);
+      unit.onchange = function () { d.unit = unit.value; drawReview(); };
+      var grid = el('div', { className: 'grid' }, [
+        field('Item', bind(el('input', { value: d.name }), 'name'), true),
+        field('Amount', number('amount')), field('Unit', unit)
+      ]);
+      if (state.counted.indexOf(d.unit) >= 0) {
+        grid.append(field('Size of one (optional)', number('packageSize')),
+          field('Size unit', bind(options(el('select'), [''].concat(state.measured), d.packageUnit), 'packageUnit')));
+      }
+      grid.append(field('Category', bind(options(el('select'), state.categories, d.category), 'category'), true));
+      var kids = d.question ? [el('div', { className: 'ask', textContent: d.question })] : [];
+      kids.push(grid, el('button', { textContent: 'Remove', onclick: function () { drafts.splice(i, 1); drawReview(); } }));
+      return el('div', { className: 'card' }, kids);
+    }));
+  }
+
+  function plural(n, unit) {
+    if (n === 1 || state.counted.indexOf(unit) < 0) return unit;
+    return unit + (/(x|ch)$/.test(unit) ? 'es' : 's');
+  }
+  function drawList() {
+    var order = state.categories.slice();
+    state.items.forEach(function (i) { if (order.indexOf(i.category) < 0) order.push(i.category); });
+    var out = [];
+    order.forEach(function (c) {
+      var items = state.items.filter(function (i) { return i.category === c; })
+        .sort(function (a, b) { return a.name.localeCompare(b.name); });
+      if (items.length) out.push(el('h3', { textContent: c }));
+      items.forEach(function (i) {
+        var each = i.packageSize ? i.packageSize + ' ' + i.packageUnit : '';
+        var note = each ? each + (i.alsoEquals ? ' (' + i.alsoEquals.replace(/ each$/, '') + ') each' : ' each')
+          : i.alsoEquals ? '= ' + i.alsoEquals : '';
+        var change = function (v) { call('setAmount', [i.row, i.key, v], 'Saving…', load); };
+        var input = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: i.amount });
+        input.setAttribute('aria-label', 'Amount of ' + i.name);
+        input.onchange = function () { if (input.value === '') { input.value = i.amount; return; } change(Number(input.value)); };
+        var row = [el('div', {}, [i.name, el('small', { textContent: plural(i.amount, i.unit) + (note ? ', ' + note : '') })])];
+        var counted = state.counted.indexOf(i.unit) >= 0;
+        if (counted) row.push(el('button', { textContent: '−', ariaLabel: 'One less ' + i.name, onclick: function () { change(Math.max(0, i.amount - 1)); } }));
+        row.push(input);
+        if (counted) row.push(el('button', { textContent: '+', ariaLabel: 'One more ' + i.name, onclick: function () { change(i.amount + 1); } }));
+        out.push(el('div', { className: 'item' }, row));
+      });
+    });
+    $('list').replaceChildren.apply($('list'), out.length ? out : ['Nothing yet. Add your first items above.']);
+  }
+  function drawUsage(u) {
+    $('usage').textContent = 'Claude cost this month: $' + u.spent.toFixed(2) + ' of $' + u.cap + (u.spent >= u.warnAt ? '. You are close to your cap.' : '');
+    $('usage').className = u.spent >= u.warnAt ? 'warn' : '';
+  }
+  function load(s) { state = s; drawList(); drawUsage(s.usage); }
+
+  $('read').onclick = function () {
+    call('parseItems', [$('text').value], 'Reading your items…', function (r) {
+      drawUsage(r.usage);
+      if (!r.items.length) { say('I did not find any items in that. Try "two cans of black beans."', true); return; }
+      drafts = drafts.concat(r.items); $('text').value = ''; drawReview();
+    });
+  };
+  $('hand').onclick = function () {
+    if (!state) return;
+    drafts.push({ name: '', category: state.categories[0], amount: 1, unit: 'piece', packageSize: null, packageUnit: null, question: null });
+    drawReview();
+  };
+  $('save').onclick = function () {
+    call('saveItems', [drafts], 'Saving…', function (s) { drafts = []; drawReview(); load(s); say('Saved.'); });
+  };
+  $('clear').onclick = function () { drafts = []; drawReview(); };
+  $('refresh').onclick = function () { call('getState', [], 'Loading…', load); };
+  if (/^[\w-]{20,}$/.test(appId)) $('refresh').onclick();
+  else { setBusy(true); $('list').textContent = ''; say('This link is incomplete. Open the full private link.', true); }
+</script>
+</body>
+</html>
