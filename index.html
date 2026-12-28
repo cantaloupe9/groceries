@@ -67,21 +67,65 @@
     document.querySelectorAll('button,.item input').forEach(function (b) { b.disabled = on; });
     if (voice && (voice.writing || voice.finishing)) $('speak').disabled = true;
   }
+  /** Sends one request. Gives the result, or an error whose message can be shown. */
+  function post(name, args, evenIfClosed) {
+    // credentials: 'omit' keeps Google accounts out of the request, so several accounts cause no trouble.
+    return fetch('https://script.google.com/macros/s/' + appId + '/exec', {
+      method: 'POST', credentials: 'omit', keepalive: !!evenIfClosed, body: JSON.stringify({ name: name, args: args })
+    }).then(function (r) { return r.json(); }).catch(function () {
+      throw new Error('Could not reach the grocery list. Check your connection and tap Refresh.');
+    }).then(function (a) { if (!a.ok) throw new Error(a.error); return a.result; });
+  }
+  /** A request the person waits for. Changed amounts are saved first, so the answer cannot undo them. */
   function call(name, args, wait, done) {
     if (busy) return;
     setBusy(true); say(wait);
-    var failed = function (text) {
-      setBusy(false); say(text, true);
-      if (state) drawList(); // put back any amount that was not saved
-    };
-    // credentials: 'omit' keeps Google accounts out of the request, so several accounts cause no trouble.
-    fetch('https://script.google.com/macros/s/' + appId + '/exec', {
-      method: 'POST', credentials: 'omit', body: JSON.stringify({ name: name, args: args })
-    }).then(function (r) { return r.json(); }).then(function (a) {
-      if (!a.ok) { failed(a.error); return; }
-      setBusy(false); say(''); done(a.result);
-    }, function () { failed('Could not reach the grocery list. Check your connection and tap Refresh.'); });
+    amountsSaved().then(function () { return post(name, args); }).then(function (result) {
+      setBusy(false); say(''); done(result);
+    }, function (e) { setBusy(false); say(e.message, true); });
   }
+
+  // Amounts: the number changes at once, and is saved in the background, one item at a time.
+  // item.amount is what the page shows; item.saved is what the Sheet has.
+  var saving = false, saveTimer = null, waiting = [];
+  function unsaved() { return state ? state.items.filter(function (i) { return i.amount !== i.saved; }) : []; }
+  function setAmount(i, value) {
+    if (busy) return;
+    if (!isFinite(value) || value < 0) { i.show(); say('The amount must be 0 or more.', true); return; }
+    i.amount = Math.round(value * 1000) / 1000;
+    i.show();
+    if (!voice) say('Saving…');
+    clearTimeout(saveTimer); saveTimer = setTimeout(saveNext, 400); // quick taps are saved together
+  }
+  function amountsSaved() {
+    return new Promise(function (ok, no) { waiting.push({ ok: ok, no: no }); saveNext(); });
+  }
+  function saveNext() {
+    clearTimeout(saveTimer);
+    if (saving) return;
+    var i = unsaved()[0], told;
+    if (!i) {
+      if (!busy && $('msg').textContent === 'Saving…') say('');
+      told = waiting; waiting = []; told.forEach(function (w) { w.ok(); });
+      return;
+    }
+    var sent = i.amount;
+    saving = true;
+    post('setAmount', [i.row, i.key, sent], true).then(function (s) {
+      saving = false; i.saved = sent;
+      var fresh = s.items.filter(function (x) { return x.row === i.row && x.key === i.key; })[0];
+      if (fresh) i.alsoEquals = fresh.alsoEquals;
+      i.show();
+      saveNext();
+    }, function (e) {
+      saving = false;
+      unsaved().forEach(function (x) { x.amount = x.saved; x.show(); }); // put back what was not saved
+      say(e.message, true); $('msg').scrollIntoView({ block: 'center' });
+      told = waiting; waiting = []; told.forEach(function (w) { w.no(e); });
+    });
+  }
+  document.addEventListener('visibilitychange', function () { if (document.hidden && unsaved().length) saveNext(); });
+
   function options(select, list, value) {
     list.forEach(function (v) { select.append(el('option', { value: v, textContent: v || 'not set' })); });
     select.value = value === null || value === undefined ? '' : value;
@@ -129,18 +173,22 @@
         .sort(function (a, b) { return a.name.localeCompare(b.name); });
       if (items.length) out.push(el('h3', { textContent: c }));
       items.forEach(function (i) {
-        var each = i.packageSize ? i.packageSize + ' ' + i.packageUnit : '';
-        var note = each ? each + (i.alsoEquals ? ' (' + i.alsoEquals.replace(/ each$/, '') + ') each' : ' each')
-          : i.alsoEquals ? '= ' + i.alsoEquals : '';
-        var change = function (v) { call('setAmount', [i.row, i.key, v], 'Saving…', load); };
-        var input = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: i.amount });
+        var small = el('small'), input = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal' });
+        i.show = function () {
+          var each = i.packageSize ? i.packageSize + ' ' + i.packageUnit : '';
+          var note = each ? each + (i.alsoEquals ? ' (' + i.alsoEquals.replace(/ each$/, '') + ') each' : ' each')
+            : i.alsoEquals && i.amount === i.saved ? '= ' + i.alsoEquals : ''; // the Sheet works this out when it saves
+          small.textContent = plural(i.amount, i.unit) + (note ? ', ' + note : '');
+          input.value = i.amount;
+        };
+        i.show();
         input.setAttribute('aria-label', 'Amount of ' + i.name);
-        input.onchange = function () { if (input.value === '') { input.value = i.amount; return; } change(Number(input.value)); };
-        var row = [el('div', {}, [i.name, el('small', { textContent: plural(i.amount, i.unit) + (note ? ', ' + note : '') })])];
+        input.onchange = function () { if (input.value === '') i.show(); else setAmount(i, Number(input.value)); };
+        var row = [el('div', {}, [i.name, small])];
         var counted = state.counted.indexOf(i.unit) >= 0;
-        if (counted) row.push(el('button', { textContent: '−', ariaLabel: 'One less ' + i.name, onclick: function () { change(Math.max(0, i.amount - 1)); } }));
+        if (counted) row.push(el('button', { textContent: '−', ariaLabel: 'One less ' + i.name, onclick: function () { setAmount(i, Math.max(0, i.amount - 1)); } }));
         row.push(input);
-        if (counted) row.push(el('button', { textContent: '+', ariaLabel: 'One more ' + i.name, onclick: function () { change(i.amount + 1); } }));
+        if (counted) row.push(el('button', { textContent: '+', ariaLabel: 'One more ' + i.name, onclick: function () { setAmount(i, i.amount + 1); } }));
         out.push(el('div', { className: 'item' }, row));
       });
     });
@@ -150,7 +198,7 @@
     $('usage').textContent = 'Claude cost this month: $' + u.spent.toFixed(2) + ' of $' + u.cap + (u.spent >= u.warnAt ? '. You are close to your cap.' : '');
     $('usage').className = u.spent >= u.warnAt ? 'warn' : '';
   }
-  function load(s) { state = s; drawList(); drawUsage(s.usage); }
+  function load(s) { state = s; s.items.forEach(function (i) { i.saved = i.amount; }); drawList(); drawUsage(s.usage); }
 
   // Speak: records on the phone, and a speech model running inside this page writes the words.
   // The recording never leaves the phone. The model runs in a worker, which cannot see the private link.
