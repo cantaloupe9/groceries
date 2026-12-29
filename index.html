@@ -41,6 +41,8 @@
   .item.low { flex-wrap:wrap; background:#ffe9cc; border-left:5px solid #d9730d; padding-left:8px; padding-right:6px; }
   .item.low .lowline { flex:1 0 100%; display:flex; align-items:center; gap:8px; color:#8a3f00; font-weight:600; } .lowline button.word { margin-left:auto; color:var(--ink); }
   #updating { position:fixed; inset:0; z-index:9; display:flex; align-items:center; justify-content:center; background:var(--bg); font-size:20px; font-weight:600; }
+  .item.many { border-bottom:0; padding-bottom:0; } .item.sub { margin-left:14px; } .item.sub button.name { font-size:15px; }
+  .pair p { margin:0 0 6px; } .pair small { color:var(--soft); }
   h2.fold { margin-bottom:0; } h2.fold .cat { font-size:19px; margin-top:0; } #listbox { padding-top:8px; }
   .cat .lows { color:#8a3f00; font-weight:600; margin-right:8px; }
   button.on { background:#dcebe2; border-color:var(--go); font-weight:600; }
@@ -107,7 +109,8 @@
   <div id="checks"></div>
   </div>
   <div class="top"><h2>What you have</h2><button id="refresh">Refresh</button></div>
-  <div class="row"><button id="foldall" hidden></button></div>
+  <div class="row"><button id="foldall" hidden></button><button id="dupes">Find duplicates</button></div>
+  <div id="dupbox" role="status"></div>
   <div id="list">Loading…</div>
   <p id="usage"></p>
 </main>
@@ -145,9 +148,9 @@
       throw new Error('Could not reach the grocery list. Check your connection and tap Refresh.');
     }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
-  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'cookRecipe', 'undoCook'];
+  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'sameFood', 'notSame', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'cookRecipe', 'undoCook'];
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
-  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'chat'], sheetTimer = null;
+  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'chat', 'findDuplicates'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
   function tellNow() { clearTimeout(sheetTimer); sheetTimer = null; post('refreshSheet', [], true).catch(function () {}); }
   /** A request the person waits for. Changed amounts are saved first, so the answer cannot undo them. */
@@ -176,6 +179,14 @@
     clearTimeout(saveTimer); saveTimer = setTimeout(saveNext, 400); // quick taps are saved together
   }
   /** Asks before a food is taken out, and whether to buy it again. Without how, the food was not used up. */
+  /** All sizes there are of one food, such as a 1 kg bag and a 100 g bag of baking soda. */
+  function sizesOf(i) { return state.items.filter(function (x) { return x.name.toLowerCase() === i.name.toLowerCase(); }); }
+  function kindText(i) { return (i.packageSize ? i.packageSize + ' ' + i.packageUnit + ' ' : '') + i.unit; }
+  /** "2 bags of 1 kg". An opened one counts as one. */
+  function sizeText(i) {
+    var n = state.counted.indexOf(i.unit) >= 0 && i.unit !== 'piece' ? Math.ceil(i.amount) : i.amount;
+    return n + ' ' + plural(n, i.unit) + (i.packageSize ? ' of ' + i.packageSize + ' ' + i.packageUnit : '');
+  }
   function askRemove(i, how) {
     var box = $('ask0'), same = function (n) { return n && [i.name, i.staple].some(function (x) { return x && x.toLowerCase() === n.toLowerCase(); }); };
     var listed = state.grocery.some(function (g) { return same(g.name); });
@@ -186,7 +197,9 @@
       };
     };
     $('ask0name').textContent = how ? 'No more ' + i.name + '?' : 'Remove ' + i.name + '?';
-    $('ask0text').textContent = 'This takes it out of what you have.' + (listed ? ' It is already on your grocery list.' : '');
+    var others = sizesOf(i).filter(function (x) { return x !== i && x.amount > 0; }).map(sizeText);
+    if (others.length) $('ask0name').textContent = how ? 'No more in the ' + kindText(i) + ' of ' + i.name + '?' : 'Remove the ' + kindText(i) + ' of ' + i.name + '?';
+    $('ask0text').textContent = 'This takes it out of what you have.' + (others.length ? ' You still have ' + others.join(' and ') + '.' : '') + (listed ? ' It is already on your grocery list.' : '');
     var close = el('button', { textContent: 'Cancel', onclick: function () { box.close(); } });
     $('ask0do').replaceChildren.apply($('ask0do'), listed ? [el('button', { className: 'go', textContent: 'Remove', onclick: go(null) }), close]
       : [el('button', { className: 'go', textContent: 'Remove and add to grocery list', onclick: go(true) }), el('button', { textContent: 'Just remove', onclick: go(false) }), close]);
@@ -237,6 +250,8 @@
     var n = name.trim().toLowerCase(), rows = state.items.filter(function (i) { return i.name.toLowerCase() === n; });
     return rows.length ? 'You have now: ' + rows.map(function (i) { return i.amount + ' ' + plural(i.amount, i.unit) + (i.packageSize ? ' of ' + i.packageSize + ' ' + i.packageUnit : i.pack ? ' (' + i.pack + ' in a package)' : ''); }).join(', ') : '';
   }
+  /** Whether this card still has to ask if it is a food under another name. */
+  function asks(d) { return !!d.sameAs && d.sameFor === d.name && (!d.change || d.change === 'add' || d.change === 'list'); }
   function drawReview() {
     keep();
     $('review').hidden = !drafts.length;
@@ -268,6 +283,18 @@
       }
       grid.append(field('Category', bind(options(el('select'), state.categories, d.category), 'category'), true));
       var kids = d.question ? [el('div', { className: 'ask', textContent: d.question })] : [];
+      if (asks(d)) {
+        var mine = d.sameAs;
+        kids.push(el('div', { className: 'ask pair' }, [el('p', {}, [el('b', { textContent: 'Is this your ' + mine + '?' })]), el('small', { textContent: haveNow(mine) }),
+          el('div', { className: 'row' }, [
+            el('button', { textContent: 'Yes, same food', onclick: function () {
+              d.same = { from: d.name, to: mine }; d.name = mine; d.sameAs = null;
+              state.items.forEach(function (x) { if (x.name === mine) d.category = x.category; });
+              drawReview();
+            } }),
+            el('button', { textContent: 'No, different', onclick: function () { d.different = [d.name, mine]; d.sureOf = d.name; d.sameAs = null; drawReview(); } })
+          ])]));
+      } else if (d.same && d.same.to === d.name) kids.push(el('div', { className: 'ask', textContent: d.same.from + ' will count as ' + d.name + ' from now on.' }));
       kids.push(grid);
       if (d.change === 'add' || d.change === 'set') kids.push(tick('Staple: always keep this at home', d.staple === true, function (on) { d.staple = on; keep(); }));
       kids.push(el('button', { textContent: 'Remove', onclick: function () { drafts.splice(i, 1); drawReview(); drawGrocery(); } }));
@@ -611,6 +638,9 @@
     kids.push(tick('Staple: always keep this at home' + (i.staple && i.staple.toLowerCase() !== i.name.toLowerCase() ? ' (counts as ' + i.staple + ')' : ''), !!i.staple,
       function (on) { call('setStaple', [i.staple && !on ? i.staple : i.name, on, i.category, i.unit], 'Saving…', load); }));
     var rule = state.staples.filter(function (s) { return s.name === i.staple; })[0];
+    (state.same || []).filter(function (s) { return s.of.toLowerCase() === i.name.toLowerCase(); }).forEach(function (s) {
+      kids.push(el('div', { className: 'limit' }, [s.name + ' counts as this food.', el('button', { textContent: 'It is a different food', onclick: function () { call('notSame', [s.name], 'Saving…', load); } })]));
+    });
     if (rule) {
       var limit = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: rule.low });
       limit.onchange = function () { if (limit.value === '') limit.value = rule.low; else call('setLow', [rule.name, Number(limit.value), rule.unit], 'Saving…', load); };
@@ -643,6 +673,7 @@
   function showLows() { lowCounts.forEach(function (f) { f(); }); }
   function drawList() {
     lowCounts = [];
+    var foods = function (items) { var seen = {}; items.forEach(function (i) { seen[i.name.toLowerCase()] = 1; }); return Object.keys(seen).length; };
     var order = state.categories.slice();
     state.items.forEach(function (i) { if (order.indexOf(i.category) < 0) order.push(i.category); });
     var out = [], shown = [], gone = [], keepOpen = $('gone') && $('gone').open;
@@ -652,15 +683,16 @@
       var into = c === null ? gone : out;
       if (c && items.length) {
         shown.push(c);
-        var head = el('button', { className: 'cat', onclick: function () { if (folded[c]) delete folded[c]; else folded[c] = 1; keepFolded(); drawList(); } }, [c, el('span', { textContent: items.length })]);
+        var head = el('button', { className: 'cat', onclick: function () { if (folded[c]) delete folded[c]; else folded[c] = 1; keepFolded(); drawList(); } }, [c, el('span', { textContent: foods(items) })]);
         head.setAttribute('aria-expanded', !folded[c]);
         var lows = el('span', { className: 'lows' });
         head.lastChild.prepend(lows);
-        lowCounts.push(function () { var n = items.filter(function (i) { return i.low; }).length; lows.textContent = n ? n + ' low' : ''; });
+        lowCounts.push(function () { var n = foods(items.filter(function (i) { return i.low; })); lows.textContent = n ? n + ' low' : ''; });
         out.push(head);
       }
       items.forEach(function (i) { i.show = function () {}; i.node = null; }); // until the row is drawn
       (c && folded[c] ? [] : items).forEach(function (i) {
+        var sizes = items.filter(function (x) { return x.name.toLowerCase() === i.name.toLowerCase(); }), many = sizes.length > 1, title = el('span', { textContent: i.name });
         var panel = null, small = el('small'), input = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal' });
         i.show = function () {
           var each = i.packageSize ? i.packageSize + ' ' + i.packageUnit : '';
@@ -668,30 +700,35 @@
             : i.pack ? i.pack + ' in a package' : i.alsoEquals && i.amount === i.saved ? '= ' + i.alsoEquals : ''; // the Sheet works this out when it saves
           var part = Math.round((i.amount % 1) * 100) / 100, counted = state.counted.indexOf(i.unit) >= 0 && i.unit !== 'piece' && i.unit !== 'bunch';
           var level = counted && part ? (rough(i) ? (part <= 0.25 && !i.low ? 'low' : '') : { 0.75: '3/4 full', 0.5: '1/2 full', 0.33: '1/3 full', 0.25: '1/4 full' }[part] || Math.round(part * 100) + '% full') : '';
-          small.textContent = plural(i.amount, i.unit) + (note ? ', ' + note : '') + (level ? ', ' + (i.amount > 1 ? 'one ' : '') + level : '') + (i.staple ? ' · staple' : '') +
+          if (many) title.textContent = sizeText(i);
+          small.textContent = (many ? i.alsoEquals.replace(/ each$/, '') : plural(i.amount, i.unit) + (note ? ', ' + note : '')) + (level ? ', ' + (i.amount > 1 ? 'one ' : '') + level : '') + (i.staple ? ' · staple' : '') +
             (i.guess !== undefined && i.amount === i.saved ? ' · probably about ' + i.guess + ' left' : '');
+          if (many) small.textContent = small.textContent.replace(/^, | · staple/g, '').replace(/^ · /, '');
           input.value = i.amount;
           if (panel) { var fresh = drawPanel(i); panel.replaceWith(fresh); panel = fresh; if (busy) setBusy(true); }
         };
         i.show();
-        input.setAttribute('aria-label', 'Amount of ' + i.name);
+        var called = i.name + (many ? ', ' + kindText(i) : '');
+        input.setAttribute('aria-label', 'Amount of ' + called);
         input.onchange = function () { if (input.value === '') i.show(); else setAmount(i, Number(input.value)); };
-        var name = el('button', { className: 'name' }, [i.name, small]);
+        var name = el('button', { className: 'name' }, [title, small]);
         name.setAttribute('aria-expanded', openKey === i.key);
         name.onclick = function () { openKey = openKey === i.key ? null : i.key; drawList(); };
         var row = [el('div', {}, [name])];
         var counted = state.counted.indexOf(i.unit) >= 0;
-        if (counted) row.push(el('button', { textContent: '−', ariaLabel: 'One less ' + i.name, onclick: function () { setAmount(i, Math.max(0, i.amount - 1), 'step'); } }));
+        if (counted) row.push(el('button', { textContent: '−', ariaLabel: 'One less ' + called, onclick: function () { setAmount(i, Math.max(0, i.amount - 1), 'step'); } }));
         row.push(input);
-        if (counted) row.push(el('button', { textContent: '+', ariaLabel: 'One more ' + i.name, onclick: function () { setAmount(i, i.amount + 1, 'step'); } }));
+        if (counted) row.push(el('button', { textContent: '+', ariaLabel: 'One more ' + called, onclick: function () { setAmount(i, i.amount + 1, 'step'); } }));
         var lowLine = el('div', { className: 'lowline' });
-        row.push(lowLine);
-        i.node = el('div', { className: 'item' }, row);
-        var node = i.node;
+        if (!many) row.push(lowLine);
+        i.node = el('div', { className: 'item' + (many ? ' sub' : '') }, row);
+        var node = many ? el('div', { className: 'item many' }, [el('div', {}, [i.name, el('small', { textContent: i.staple ? 'staple' : '' })]), lowLine]) : i.node;
+        if (many && sizes[0] === i) into.push(node); // one line with the name, and the sizes under it
         lowCounts.push(function () {
           var listed = state.grocery.some(function (g) { return g.name.toLowerCase() === i.name.toLowerCase(); });
-          node.classList.toggle('low', !!i.low);
-          lowLine.hidden = !i.low;
+          var low = sizes.some(function (x) { return x.low; });
+          node.classList.toggle('low', low);
+          lowLine.hidden = !low;
           lowLine.replaceChildren.apply(lowLine, ['Running low'].concat(listed ? [el('span', { textContent: '· on your grocery list' })]
             : [el('button', { className: 'word', textContent: 'Add to list', ariaLabel: 'Add ' + i.name + ' to the grocery list', disabled: busy, onclick: function () { call('buyAgain', [i.name], 'Saving…', load); } })]));
         });
@@ -709,6 +746,41 @@
     if (busy) setBusy(true);
     drawHits();
   }
+  // Find duplicates: possible pairs, one card each. Nothing changes until someone taps Same.
+  var pairs = null;
+  function drawPairs(text) {
+    var here = function (n) { return state.items.filter(function (i) { return i.name.toLowerCase() === n.toLowerCase(); }); };
+    if (pairs) pairs = pairs.filter(function (p) { return p.keep !== p.other && here(p.keep).length && here(p.other).length; });
+    var cards = (pairs || []).map(function (p) {
+      var have = function (n) { return el('div', {}, [el('b', { textContent: n }), ' ', el('small', { textContent: here(n).map(function (i) { return i.amount ? sizeText(i) : 'none left'; }).join(', ') })]); };
+      var stay = options(el('select', { ariaLabel: 'Name to keep' }), p.names, p.keep);
+      stay.onchange = function () { p.other = p.keep; p.keep = stay.value; if (p.other === p.keep) p.other = p.names.filter(function (n) { return n !== p.keep; })[0]; };
+      var answer = function (same) {
+        return function () {
+          call('sameFood', [p.other, p.keep, same], 'Saving…', function (s) {
+            pairs.splice(pairs.indexOf(p), 1);
+            if (same) pairs.forEach(function (q) { q.names = q.names.map(function (n) { return n === p.other ? p.keep : n; }); if (q.keep === p.other) q.keep = p.keep; if (q.other === p.other) q.other = p.keep; });
+            load(s); drawPairs(same ? p.other + ' counts as ' + p.keep + ' from now on.' : 'OK, they stay two foods.');
+          }, function (message) { drawPairs(message); });
+        };
+      };
+      return el('div', { className: 'card pair' }, [have(p.names[0]), have(p.names[1]), field('If they are the same, keep the name', stay),
+        el('div', { className: 'row' }, [el('button', { className: 'go', textContent: 'Same food', onclick: answer(true) }), el('button', { textContent: 'Different', onclick: answer(false) })])]);
+    });
+    if (pairs && !cards.length) text = (text ? text + ' ' : '') + 'There are no more to check.';
+    $('dupbox').replaceChildren.apply($('dupbox'), (text ? [el('p', { textContent: text })] : []).concat(cards, pairs ? [el('div', { className: 'row' }, [el('button', { textContent: 'Close', onclick: function () { pairs = null; drawPairs(''); } })])] : []));
+    if (busy) setBusy(true);
+  }
+  $('dupes').onclick = function () {
+    if (!state || busy) return;
+    pairs = null;
+    call('findDuplicates', [], 'Looking for duplicates…', function (r) {
+      drawUsage(r.usage);
+      pairs = r.pairs.map(function (p) { return { keep: p.keep, other: p.other, names: [p.keep, p.other] }; });
+      drawPairs(pairs.length ? 'These may be the same food. Nothing changes until you tap Same food.' : 'I looked at all your food.');
+    }, function (message) { drawPairs(message); });
+    drawPairs('Looking at all the names. This can take half a minute…');
+  };
   // Search: every word must start a word of the name, or of the category. "bean" finds "beans".
   function stem(w) { return w.length < 4 || /ss$/.test(w) ? w : w.replace(/ies$/, 'y').replace(/(o|x|ch|sh)es$/, '$1').replace(/s$/, ''); }
   function wordsOf(t) { return t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean); }
@@ -937,8 +1009,32 @@
     drafts.push({ name: '', category: state.categories[0], amount: 1, unit: 'piece', packageSize: null, packageUnit: null, question: null, change: 'add', staple: null });
     drawReview();
   };
+  function needAnswer(d) {
+    say('Tap Yes or No under "Is this your ' + d.sameAs + '?" Then tap Save.', true);
+    var box = $('cards').querySelector('.pair'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
   $('save').onclick = function () {
-    call('saveItems', [drafts], 'Saving…', function (s) { drafts = []; drawReview(); load(s); say('Saved.'); });
+    var open = drafts.filter(asks)[0];
+    if (open) { needAnswer(open); return; }
+    var save = function () { call('saveItems', [drafts], 'Saving…', function (s) { drafts = []; drawReview(); load(s); say('Saved.'); }); };
+    // Names nobody compared with the food at home yet, such as one typed by hand.
+    var isNew = function (d) {
+      var n = String(d.name).trim().toLowerCase();
+      return n && d.sureOf !== d.name && (!d.change || d.change === 'add' || d.change === 'list') &&
+        !state.items.concat(state.same || []).some(function (x) { return x.name.toLowerCase() === n; });
+    };
+    var fresh = drafts.filter(isNew);
+    if (!fresh.length) { save(); return; }
+    call('findDuplicates', [fresh.map(function (d) { return d.name; })], 'Checking whether you have this under another name…', function (r) {
+      drawUsage(r.usage);
+      fresh.forEach(function (d) {
+        d.sureOf = d.name;
+        var p = r.pairs.filter(function (x) { return x.other.toLowerCase() === d.name.trim().toLowerCase(); })[0];
+        if (p) { d.sameAs = p.keep; d.sameFor = d.name; }
+      });
+      drawReview();
+      if (drafts.some(asks)) needAnswer(drafts.filter(asks)[0]); else save();
+    }, save); // without an answer it is saved as it is
   };
   $('clear').onclick = function () { drafts = []; drawReview(); drawGrocery(); };
   $('addbuy').onsubmit = function (e) {
