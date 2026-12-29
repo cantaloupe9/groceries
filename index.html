@@ -271,16 +271,32 @@
   }
   /** Whether this card still has to ask if it is a food under another name. */
   function asks(d) { return !!d.sameAs && d.sameFor === d.name && (!d.change || d.change === 'add' || d.change === 'list'); }
+  function listed() { return state ? state.grocery.map(function (g) { return g.name; }) : []; }
+  /** The entry on the grocery list that this card is about, or null. Plural and capitals make no difference. */
+  function listedAs(d) {
+    if (d.bought || (d.change || 'add') !== 'add' || asks(d) || !String(d.name).trim()) return null;
+    var plain = function (n) { return String(n).toLowerCase().trim().replace(/ies$/, 'y').replace(/oes$/, 'o').replace(/([^s])s$/, '$1'); };
+    var find = function (n) { return state.grocery.filter(function (g) { return plain(g.name) === plain(n); })[0]; };
+    return find(d.name) || d.onList && d.sameFor === d.name && find(d.onList) || null;
+  }
+  function askText(d) { return !haveNow(d.sameAs) && listed().indexOf(d.sameAs) >= 0 ? 'Is this the ' + d.sameAs + ' on your grocery list?' : 'Is this your ' + d.sameAs + '?'; }
   function drawReview() {
     keep();
     $('review').hidden = !drafts.length;
     $('cards').replaceChildren.apply($('cards'), drafts.map(function (d, i) {
       var bind = function (input, prop, number) {
-        input.oninput = function () { d[prop] = number && input.value !== '' ? Number(input.value) : input.value; keep(); };
+        input.oninput = function () { d[prop] = number && input.value !== '' ? Number(input.value) : input.value; keep(); if (prop === 'name') showListed(); };
         return input;
       };
       var number = function (prop) {
         return bind(el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: d[prop] === null ? '' : d[prop] }), prop, true);
+      };
+      var onlist = el('div', { className: 'ask onlist' });
+      var showListed = function () {
+        var g = listedAs(d);
+        onlist.hidden = !g;
+        onlist.replaceChildren.apply(onlist, !g ? [] : g.added ? [tick('On your grocery list. Take it off?', d.leaveOn !== true, function (on) { d.leaveOn = !on; keep(); })]
+          : ['On your grocery list. It comes off when you have enough.']);
       };
       var unit = options(el('select'), state.counted.concat(state.measured), d.unit);
       unit.onchange = function () { d.unit = unit.value; drawReview(); };
@@ -304,17 +320,18 @@
       var kids = d.question ? [el('div', { className: 'ask', textContent: d.question })] : [];
       if (asks(d)) {
         var mine = d.sameAs;
-        kids.push(el('div', { className: 'ask pair' }, [el('p', {}, [el('b', { textContent: 'Is this your ' + mine + '?' })]), el('small', { textContent: haveNow(mine) }),
+        kids.push(el('div', { className: 'ask pair' }, [el('p', {}, [el('b', { textContent: askText(d) })]), el('small', { textContent: haveNow(mine) }),
           el('div', { className: 'row' }, [
             el('button', { textContent: 'Yes, same food', onclick: function () {
               d.same = { from: d.name, to: mine }; d.name = mine; d.sameAs = null;
-              state.items.forEach(function (x) { if (x.name === mine) d.category = x.category; });
+              state.grocery.concat(state.items).forEach(function (x) { if (x.name === mine) d.category = x.category; });
               drawReview();
             } }),
             el('button', { textContent: 'No, different', onclick: function () { d.different = [d.name, mine]; d.sureOf = d.name; d.sameAs = null; drawReview(); } })
           ])]));
       } else if (d.same && d.same.to === d.name) kids.push(el('div', { className: 'ask', textContent: d.same.from + ' will count as ' + d.name + ' from now on.' }));
-      kids.push(grid);
+      showListed();
+      kids.push(onlist, grid);
       if (d.change === 'add' || d.change === 'set') kids.push(tick('Staple: always keep this at home', d.staple === true, function (on) { d.staple = on; keep(); }));
       kids.push(el('button', { textContent: 'Remove', onclick: function () { drafts.splice(i, 1); drawReview(); drawGrocery(); } }));
       return el('div', { className: 'card' }, kids);
@@ -1046,7 +1063,7 @@
     if (!file) return;
     shrink(file, function (data) {
       e.target.value = ''; // so the same photo can be chosen again
-      call('parsePhoto', [data], 'Reading your photo. This can take up to a minute…', function (r) {
+      call('parsePhoto', [data, listed()], 'Reading your photo. This can take up to a minute…', function (r) {
         drawUsage(r.usage);
         if (!r.items.length) { say('I did not find any groceries in that photo.', true); return; }
         drafts = drafts.concat(r.items); drawReview();
@@ -1061,7 +1078,7 @@
   $('read').onclick = function () {
     if (voice) { say(voice.writing || voice.finishing ? 'One moment, still writing what you said.' : 'Tap Stop first.'); return; }
     $('heard').hidden = true;
-    call('parseItems', [$('text').value], 'Reading your items…', function (r) {
+    call('parseItems', [$('text').value, listed()], 'Reading your items…', function (r) {
       drawUsage(r.usage);
       if (!r.items.length && !r.dish) { say('I did not find any items in that. Try "two cans of black beans."', true); return; }
       var typed = $('text').value;
@@ -1076,13 +1093,24 @@
     drawReview();
   };
   function needAnswer(d) {
-    say('Tap Yes or No under "Is this your ' + d.sameAs + '?" Then tap Save.', true);
+    say('Tap Yes or No under "' + askText(d) + '" Then tap Save.', true);
     var box = $('cards').querySelector('.pair'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
   $('save').onclick = function () {
     var open = drafts.filter(asks)[0];
     if (open) { needAnswer(open); return; }
-    var save = function () { call('saveItems', [drafts], 'Saving…', function (s) { drafts = []; drawReview(); load(s); say('Saved.'); }); };
+    var save = function () {
+      var off = [];
+      drafts.forEach(function (d) { var g = listedAs(d); d.takeOff = g && g.added && d.leaveOn !== true ? g.name : null; if (g && d.leaveOn !== true) off.push(g.name); });
+      call('saveItems', [drafts], 'Saving…', function (s) {
+        drafts = []; drawReview(); load(s);
+        // A meal or a staple can need more than what was bought.
+        var still = s.grocery.filter(function (g) { return off.indexOf(g.name) >= 0; }), all = off.filter(function (n, i) { return off.indexOf(n) === i; });
+        var gone = all.length - still.length;
+        say('Saved.' + (gone ? ' Off your grocery list: ' + all.filter(function (n) { return !still.some(function (g) { return g.name === n; }); }).join(', ') + '.' : '') +
+          (still.length ? ' Still on it, because you need more: ' + still.map(function (g) { return g.name; }).join(', ') + '.' : ''));
+      });
+    };
     // Names nobody compared with the food at home yet, such as one typed by hand.
     var isNew = function (d) {
       var n = String(d.name).trim().toLowerCase();
@@ -1091,7 +1119,7 @@
     };
     var fresh = drafts.filter(isNew);
     if (!fresh.length) { save(); return; }
-    call('findDuplicates', [fresh.map(function (d) { return d.name; })], 'Checking whether you have this under another name…', function (r) {
+    call('findDuplicates', [fresh.map(function (d) { return d.name; }), listed()], 'Checking whether you have this under another name…', function (r) {
       drawUsage(r.usage);
       fresh.forEach(function (d) {
         d.sureOf = d.name;
