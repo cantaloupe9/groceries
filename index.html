@@ -36,6 +36,8 @@
   .item input { width:72px; text-align:center; } .item button { width:44px; padding:0; }
   .item button.word { width:auto; padding:0 12px; } .item button.name { width:100%; border:0; background:none; text-align:left; min-height:44px; }
   button.name::before { content:'\25B8'; float:right; color:var(--soft); margin-left:6px; } button.name[aria-expanded=true]::before { content:'\25BE'; }
+  dialog { border:0; border-radius:14px; padding:20px; width:min(400px,calc(100vw - 32px)); color:inherit; background:var(--card); } dialog::backdrop { background:rgba(0,0,0,.45); }
+  dialog h2 { margin:0 0 8px; overflow-wrap:anywhere; } dialog p { margin:0 0 4px; } dialog button { width:100%; margin-top:8px; }
   button.on { background:#dcebe2; border-color:var(--go); font-weight:600; }
   .panel { background:var(--card); border:1px solid var(--line); border-top:0; border-radius:0 0 10px 10px; padding:12px; }
   .panel p { margin:0; font-size:14px; color:var(--soft); } .panel .row { margin:6px 0 12px; } .panel .row button { padding:8px 12px; }
@@ -102,6 +104,7 @@
   <div id="list">Loading…</div>
   <p id="usage"></p>
 </main>
+<dialog id="ask0" aria-labelledby="ask0name"><h2 id="ask0name"></h2><p id="ask0text" role="status"></p><div id="ask0do"></div></dialog>
 <script>
   var $ = function (id) { return document.getElementById(id); };
   var state = null, drafts = [], busy = false;
@@ -151,11 +154,30 @@
   function setAmount(i, value, how) {
     if (busy) return;
     if (!isFinite(value) || value < 0) { i.show(); say('The amount must be 0 or more.', true); return; }
-    i.amount = Math.round(value * 1000) / 1000;
+    value = Math.round(value * 1000) / 1000;
+    if (!value) { i.show(); askRemove(i, how === 'step' ? 'step' : 'count'); return; } // nothing changes until the person answers
+    i.amount = value;
     if (how !== 'step') i.how = 'count';
     i.show();
     if (!voice) say('Saving…');
     clearTimeout(saveTimer); saveTimer = setTimeout(saveNext, 400); // quick taps are saved together
+  }
+  /** Asks before a food is taken out, and whether to buy it again. Without how, the food was not used up. */
+  function askRemove(i, how) {
+    var box = $('ask0'), same = function (n) { return n && [i.name, i.staple].some(function (x) { return x && x.toLowerCase() === n.toLowerCase(); }); };
+    var listed = state.grocery.some(function (g) { return same(g.name); });
+    var go = function (list) {
+      return function () {
+        call('removeItem', [i.row, i.key, list, how], 'Saving…', function (s) { box.close(); load(s); }, function (message) { $('ask0text').textContent = message; });
+        if (busy) $('ask0text').textContent = 'Removing…';
+      };
+    };
+    $('ask0name').textContent = how ? 'No more ' + i.name + '?' : 'Remove ' + i.name + '?';
+    $('ask0text').textContent = 'This takes it out of what you have.' + (listed ? ' It is already on your grocery list.' : '');
+    var close = el('button', { textContent: 'Cancel', onclick: function () { box.close(); } });
+    $('ask0do').replaceChildren.apply($('ask0do'), listed ? [el('button', { className: 'go', textContent: 'Remove', onclick: go(null) }), close]
+      : [el('button', { className: 'go', textContent: 'Remove and add to grocery list', onclick: go(true) }), el('button', { textContent: 'Just remove', onclick: go(false) }), close]);
+    if (!box.open) box.showModal();
   }
   function amountsSaved() {
     return new Promise(function (ok, no) { waiting.push({ ok: ok, no: no }); saveNext(); });
@@ -577,6 +599,7 @@
         kids.push(el('label', { className: 'limit' }, piece ? ['We eat about', often, 'a week'] : ['One ' + (i.packageSize ? i.packageSize + ' ' + i.packageUnit + ' ' : '') + i.unit + ' lasts about', often, 'days']));
       }
     }
+    kids.push(el('div', { className: 'row' }, [el('button', { textContent: 'Remove from what I have', onclick: function () { if (!busy) askRemove(i, null); } })]));
     return el('div', { className: 'panel' }, kids);
   }
 
