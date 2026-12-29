@@ -40,6 +40,7 @@
   dialog h2 { margin:0 0 8px; overflow-wrap:anywhere; } dialog p { margin:0 0 4px; } dialog button { width:100%; margin-top:8px; }
   .item.low { flex-wrap:wrap; background:#ffe9cc; border-left:5px solid #d9730d; padding-left:8px; padding-right:6px; }
   .item.low .lowline { flex:1 0 100%; display:flex; align-items:center; gap:8px; color:#8a3f00; font-weight:600; } .lowline button.word { margin-left:auto; color:var(--ink); }
+  h2.fold { margin-bottom:0; } h2.fold .cat { font-size:19px; margin-top:0; } #listbox { padding-top:8px; }
   .cat .lows { color:#8a3f00; font-weight:600; margin-right:8px; }
   button.on { background:#dcebe2; border-color:var(--go); font-weight:600; }
   .panel { background:var(--card); border:1px solid var(--line); border-top:0; border-radius:0 0 10px 10px; padding:12px; }
@@ -96,13 +97,14 @@
     <div class="row"><button id="rescan">Look for new recipes</button></div>
   </details>
   <details id="savedbox" hidden><summary>Saved recipes</summary><div id="saved"></div></details>
-  <h2>Grocery list</h2>
+  <h2 class="fold"><button id="foldlist" class="cat" aria-controls="listbox">Grocery list<span></span></button></h2>
+  <div id="listbox">
   <div id="grocery"></div>
-  <div id="lowbox" hidden><h3>Running low</h3><p>These aren't staples, so they are not on your list yet.</p><div id="low"></div></div>
   <details id="offbox" hidden><summary></summary><div id="off"></div></details>
   <form class="row" id="addbuy"><input id="buy" aria-label="Something to buy" placeholder="Something to buy" autocomplete="off"><input id="howmany" type="number" min="0" step="any" inputmode="decimal" aria-label="How many" placeholder="How many"><select id="buyunit" aria-label="Unit"></select><button>Add</button></form>
   <div class="row"><button id="check">Check before shopping</button></div>
   <div id="checks"></div>
+  </div>
   <div class="top"><h2>What you have</h2><button id="refresh">Refresh</button></div>
   <div class="row"><button id="foldall" hidden></button></div>
   <div id="list">Loading…</div>
@@ -141,7 +143,7 @@
       throw new Error('Could not reach the grocery list. Check your connection and tap Refresh.');
     }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
-  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'notNow', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'cookRecipe', 'undoCook'];
+  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'cookRecipe', 'undoCook'];
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
   var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'chat'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
@@ -207,7 +209,7 @@
       var fresh = s.items.filter(function (x) { return x.row === i.row && x.key === i.key; })[0];
       if (fresh) { i.alsoEquals = fresh.alsoEquals; i.guess = fresh.guess; i.rate = fresh.rate; }
       s.items.forEach(function (x) { state.items.forEach(function (y) { if (y.row === x.row && y.key === x.key) y.low = x.low; }); });
-      state.low = s.low; state.grocery = s.grocery; state.check = s.check; state.meals = s.meals; state.removed = s.removed; drawGrocery(); drawMeals(); drawHits();
+      state.grocery = s.grocery; state.check = s.check; state.meals = s.meals; state.removed = s.removed; drawGrocery(); drawMeals(); drawHits();
       i.show(); showLows();
       saveNext();
     }, function (e) {
@@ -300,14 +302,11 @@
       return el('div', { className: 'item' }, kids);
     });
     $('grocery').replaceChildren.apply($('grocery'), rows.length ? rows : ['Nothing to buy right now.']);
-    var low = state.low || [];
-    $('lowbox').hidden = !low.length;
-    $('low').replaceChildren.apply($('low'), low.map(function (g) {
-      return el('div', { className: 'item' }, [el('div', {}, [g.name, el('small', { textContent: g.note })]),
-        el('button', { className: 'word', textContent: 'Not now', ariaLabel: 'Not now: ' + g.name, onclick: function () { call('notNow', [g.name], 'Saving…', load); } }),
-        el('button', { className: 'word', textContent: 'Add', ariaLabel: 'Add ' + g.name + ' to the grocery list', onclick: function () { call('buyAgain', [g.name], 'Saving…', load); } })]);
-    }));
     showLows();
+    var shut = !!folded['*list']; // the phone remembers this, like the categories
+    $('listbox').hidden = shut;
+    $('foldlist').setAttribute('aria-expanded', !shut);
+    $('foldlist').lastChild.textContent = state.grocery.length;
     var off = state.removed || [];
     $('offbox').hidden = !off.length;
     $('offbox').firstChild.textContent = 'Removed (' + off.length + ')';
@@ -957,6 +956,7 @@
   $('dish').onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('addmeal').requestSubmit(); } };
   $('rescan').onclick = function () { getFiles(true); };
   $('check').onclick = function () { call('getState', [], 'Checking…', function (s) { load(s); drawChecks(true); }); };
+  $('foldlist').onclick = function () { if (!state) return; if (folded['*list']) delete folded['*list']; else folded['*list'] = 1; keepFolded(); drawGrocery(); };
   $('refresh').onclick = function () { call('getState', [], 'Loading…', load); };
   try { drafts = JSON.parse(localStorage.getItem('drafts')) || []; } catch (e) { drafts = []; }
   if (/^[\w-]{20,}$/.test(appId)) call('getState', [], 'Loading…', function (s) { keepAppId(); load(s); drawReview(); drawTalk(); });
