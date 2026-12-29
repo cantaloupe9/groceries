@@ -127,12 +127,17 @@
   /** Sends one request. Gives the result, or an error whose message can be shown. */
   function post(name, args, evenIfClosed) {
     // credentials: 'omit' keeps Google accounts out of the request, so several accounts cause no trouble.
+    // Google sometimes never answers. Requests that need no Claude normally take a few seconds, so stop waiting after 40.
+    var stop = new AbortController(), late = false;
+    var timer = QUICK.indexOf(name) >= 0 ? setTimeout(function () { late = true; stop.abort(); }, 40000) : null;
     return fetch('https://script.google.com/macros/s/' + appId + '/exec', {
-      method: 'POST', credentials: 'omit', keepalive: !!evenIfClosed, body: JSON.stringify({ name: name, args: args })
-    }).then(function (r) { return r.json(); }).catch(function () {
+      signal: stop.signal, method: 'POST', credentials: 'omit', keepalive: !!evenIfClosed, body: JSON.stringify({ name: name, args: args })
+    }).then(function (r) { return r.json(); }).finally(function () { clearTimeout(timer); }).catch(function () {
+      if (late) throw new Error('Google is not answering, so this may not be saved. Wait a minute, tap Refresh, and look before you try again.');
       throw new Error('Could not reach the grocery list. Check your connection and tap Refresh.');
     }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
+  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'cookRecipe', 'undoCook'];
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
   var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'chat'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
