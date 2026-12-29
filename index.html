@@ -40,6 +40,9 @@
   dialog h2 { margin:0 0 8px; overflow-wrap:anywhere; } dialog p { margin:0 0 4px; } dialog button { width:100%; margin-top:8px; }
   .item.low { flex-wrap:wrap; background:#ffe9cc; border-left:5px solid #d9730d; padding-left:8px; padding-right:6px; }
   .item.low .lowline { flex:1 0 100%; display:flex; align-items:center; gap:8px; color:#8a3f00; font-weight:600; } .lowline button.word { margin-left:auto; color:var(--ink); }
+  .item.due { flex-wrap:wrap; background:#fff3a3; border-left:5px solid #d6b400; padding-left:8px; padding-right:6px; }
+  .item.due .lowline { flex:1 0 100%; display:block; color:#4d4100; } .item.due .lowline .row { margin:6px 0 4px; } .item.due .lowline button.word { margin:0; background:var(--card); }
+  .cat .dues { background:#fff3a3; color:#4d4100; border-radius:6px; padding:1px 6px; font-weight:600; margin-right:8px; }
   #updating { position:fixed; inset:0; z-index:9; display:flex; align-items:center; justify-content:center; background:var(--bg); font-size:20px; font-weight:600; }
   .item.many { border-bottom:0; padding-bottom:0; } .item.sub { margin-left:14px; } .item.sub button.name { font-size:15px; }
   .pair p { margin:0 0 6px; } .pair small { color:var(--soft); }
@@ -167,7 +170,7 @@
       throw Object.assign(new Error('Could not reach the grocery list. Check your connection and try again.'), { lost: true });
     }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
-  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'sameFood', 'notSame', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'cookRecipe', 'undoCook'];
+  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'sameFood', 'notSame', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'cookRecipe', 'undoCook', 'ranOut', 'setLasts'];
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
   var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'askMeal', 'chat', 'findDuplicates'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
@@ -208,10 +211,10 @@
   }
   function askRemove(i, how) {
     var box = $('ask0'), same = function (n) { return n && [i.name, i.staple].some(function (x) { return x && x.toLowerCase() === n.toLowerCase(); }); };
-    var listed = state.grocery.some(function (g) { return same(g.name); });
+    var listed = state.grocery.some(function (g) { return same(g.name); }), wasted = false;
     var go = function (list) {
       return function () {
-        call('removeItem', [i.row, i.key, list, how], 'Saving…', function (s) { box.close(); load(s); }, function (message) { $('ask0text').textContent = message; });
+        call('removeItem', [i.row, i.key, list, how, wasted], 'Saving…', function (s) { box.close(); load(s); }, function (message) { $('ask0text').textContent = message; });
         if (busy) $('ask0text').textContent = 'Removing…';
       };
     };
@@ -222,7 +225,31 @@
     var close = el('button', { textContent: 'Cancel', onclick: function () { box.close(); } });
     $('ask0do').replaceChildren.apply($('ask0do'), listed ? [el('button', { className: 'go', textContent: 'Remove', onclick: go(null) }), close]
       : [el('button', { className: 'go', textContent: 'Remove and add to grocery list', onclick: go(true) }), el('button', { textContent: 'Just remove', onclick: go(false) }), close]);
+    if (how) $('ask0do').prepend(tick('It was thrown away, not used up', false, function (on) { wasted = on; }));
     if (!box.open) box.showModal();
+  }
+  /** After "Yes, all gone" or "Almost". A staple goes on the grocery list by itself; for anything else a person decides. */
+  function askBuy(name) {
+    var n = name.toLowerCase(), box = $('ask0'), i = state.items.filter(function (x) { return x.name.toLowerCase() === n; })[0];
+    if (!i || i.staple || state.grocery.some(function (g) { return g.name.toLowerCase() === n; })) return;
+    $('ask0name').textContent = 'Put ' + i.name + ' on your grocery list?';
+    $('ask0text').textContent = '';
+    $('ask0do').replaceChildren(el('button', { className: 'go', textContent: 'Yes, add it', onclick: function () {
+      call('buyAgain', [i.name], 'Saving…', function (s) { box.close(); load(s); }, function (message) { $('ask0text').textContent = message; });
+    } }), el('button', { textContent: 'No', onclick: function () { box.close(); } }));
+    if (!box.open) box.showModal();
+  }
+  function days(n) { n = n >= 10 ? Math.round(n) : Math.round(n * 2) / 2 || 0.5; return n + (n === 1 ? ' day' : ' days'); }
+  function ago(time) { var n = Math.round((Date.now() - time) / 864e5); return n < 1 ? 'today' : n === 1 ? 'yesterday' : n + ' days ago'; }
+  /** The yellow line: this food has been here as long as it usually lasts. */
+  function drawDue(i) {
+    var l = i.lasts, answer = function (text, value) {
+      return el('button', { className: 'word', textContent: text, ariaLabel: i.name + ': ' + text, disabled: busy, onclick: function () {
+        call('ranOut', [i.name, value], 'Saving…', function (s) { load(s); if (value !== 'plenty') askBuy(i.name); });
+      } });
+    };
+    return [l.usual ? 'You added this ' + ago(l.added) + ', and it usually lasts about ' + days(l.usual) + '. Have you run out?' : 'This may be gone by now, going by how long it usually lasts. Have you run out?',
+      el('div', { className: 'row' }, [answer('Yes, all gone', 'gone'), answer('Almost', 'almost'), answer('Still have plenty', 'plenty'), answer('Threw it away', 'waste')])];
   }
   function amountsSaved() {
     return new Promise(function (ok, no) { waiting.push({ ok: ok, no: no }); saveNext(); });
@@ -242,7 +269,7 @@
       saving = false; i.saved = sent;
       var fresh = s.items.filter(function (x) { return x.row === i.row && x.key === i.key; })[0];
       if (fresh) { i.alsoEquals = fresh.alsoEquals; i.guess = fresh.guess; i.rate = fresh.rate; }
-      s.items.forEach(function (x) { state.items.forEach(function (y) { if (y.row === x.row && y.key === x.key) y.low = x.low; }); });
+      s.items.forEach(function (x) { state.items.forEach(function (y) { if (y.row === x.row && y.key === x.key) { y.low = x.low; y.lasts = x.lasts; } }); });
       state.grocery = s.grocery; state.check = s.check; state.meals = s.meals; state.removed = s.removed; drawGrocery(); drawMeals(); drawHits();
       i.show(); showLows();
       saveNext();
@@ -331,7 +358,18 @@
           ])]));
       } else if (d.same && d.same.to === d.name) kids.push(el('div', { className: 'ask', textContent: d.same.from + ' will count as ' + d.name + ' from now on.' }));
       showListed();
-      kids.push(onlist, grid);
+      kids.push(onlist);
+      // Bought again while the last one is still in the list: the answer teaches the app how long it lasted.
+      var rest = d.change !== 'add' || asks(d) ? [] : state.items.filter(function (x) { return x.saved > 0 && x.name.toLowerCase() === String(d.name).trim().toLowerCase(); });
+      if (rest.length && rest.every(function (x) { return x.updated && Date.now() - x.updated > 864e5; }) && (rest[0].unit === 'piece' || rest.reduce(function (n, x) { return n + x.saved; }, 0) <= 1)) {
+        var pick = function (text, value) {
+          var b = el('button', { textContent: text, className: d.finished === value ? 'on' : '', onclick: function () { d.finished = value; drawReview(); } });
+          b.setAttribute('aria-pressed', d.finished === value); return b;
+        };
+        kids.push(el('div', { className: 'ask old' }, ['The app still shows ' + rest.map(sizeText).join(' and ') + ' from ' + ago(Math.max.apply(null, rest.map(function (x) { return x.updated; }))) + '. Did you finish ' + (rest[0].unit === 'piece' && rest[0].saved !== 1 ? 'them' : 'it') + '?',
+          el('div', { className: 'row' }, [pick('Yes, finished', true), pick('No, still have it', false)])]));
+      } else delete d.finished;
+      kids.push(grid);
       if (d.change === 'add' || d.change === 'set') kids.push(tick('Staple: always keep this at home', d.staple === true, function (on) { d.staple = on; keep(); }));
       kids.push(el('button', { textContent: 'Remove', onclick: function () { drafts.splice(i, 1); drawReview(); drawGrocery(); } }));
       return el('div', { className: 'card' }, kids);
@@ -740,6 +778,17 @@
         kids.push(el('label', { className: 'limit' }, piece ? ['We eat about', often, 'a week'] : ['One ' + (i.packageSize ? i.packageSize + ' ' + i.packageUnit + ' ' : '') + i.unit + ' lasts about', often, 'days']));
       }
     }
+    if (!i.rate) {
+      var l = i.lasts || { days: null, times: 0 }, each = i.unit === 'piece', shownDays = l.days ? Math.round((each ? 7 / l.days : l.days) * 10) / 10 : '';
+      var last = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: shownDays });
+      last.onchange = function () {
+        var n = Number(last.value);
+        if (!(n >= 0)) { drawList(); return; }
+        call('setLasts', [i.name, n && each ? 7 / n : n, i.unit, i.packageSize, i.packageUnit], 'Saving…', load);
+      };
+      kids.push(el('label', { className: 'limit' }, each ? ['We use about', last, 'a week'] : ['One ' + (i.packageSize ? i.packageSize + ' ' + i.packageUnit + ' ' : '') + i.unit + ' usually lasts about', last, 'days']));
+      kids.push(el('p', { textContent: (l.added ? 'Added ' + ago(l.added) + '. ' : '') + (l.known ? 'The app asks when that time has passed.' : l.times ? 'Worked out from one time. After one more, the app asks when that time has passed.' : 'The app works this out after you finish it twice. You can also fill it in.') }));
+    }
     kids.push(el('div', { className: 'row' }, [el('button', { textContent: 'Remove from what I have', onclick: function () { if (!busy) askRemove(i, null); } })]));
     return el('div', { className: 'panel' }, kids);
   }
@@ -753,6 +802,7 @@
   try { folded = JSON.parse(localStorage.getItem('folded')) || {}; } catch (e) {}
   function keepFolded() { try { localStorage.setItem('folded', JSON.stringify(folded)); } catch (e) {} }
   var lowCounts = []; // what to redo when a food becomes low or is bought
+  function isDue(i) { return !!(i.lasts && i.lasts.due) && i.saved > 0 && i.amount === i.saved; }
   function showLows() { lowCounts.forEach(function (f) { f(); }); }
   function drawList() {
     lowCounts = [];
@@ -769,8 +819,10 @@
         var head = el('button', { className: 'cat', onclick: function () { if (folded[c]) delete folded[c]; else folded[c] = 1; keepFolded(); drawList(); } }, [c, el('span', { textContent: foods(items) })]);
         head.setAttribute('aria-expanded', !folded[c]);
         var lows = el('span', { className: 'lows' });
-        head.lastChild.prepend(lows);
-        lowCounts.push(function () { var n = foods(items.filter(function (i) { return i.low; })); lows.textContent = n ? n + ' low' : ''; });
+        var dues = el('span', { className: 'dues' });
+        head.lastChild.prepend(dues, lows);
+        lowCounts.push(function () { var n = foods(items.filter(function (i) { return i.low; })); lows.textContent = n ? n + ' low' : '';
+          var m = foods(items.filter(isDue)); dues.textContent = m ? m + ' to check' : ''; dues.hidden = !m; });
         out.push(head);
       }
       items.forEach(function (i) { i.show = function () {}; i.node = null; }); // until the row is drawn
@@ -810,8 +862,10 @@
         lowCounts.push(function () {
           var listed = state.grocery.some(function (g) { return g.name.toLowerCase() === i.name.toLowerCase(); });
           var low = sizes.some(function (x) { return x.low; });
-          node.classList.toggle('low', low);
-          lowLine.hidden = !low;
+          var due = sizes.filter(isDue)[0];
+          node.classList.toggle('low', low && !due); node.classList.toggle('due', !!due);
+          lowLine.hidden = !low && !due;
+          if (due) { lowLine.replaceChildren.apply(lowLine, drawDue(due)); return; }
           lowLine.replaceChildren.apply(lowLine, ['Running low'].concat(listed ? [el('span', { textContent: '· on your grocery list' })]
             : [el('button', { className: 'word', textContent: 'Add to list', ariaLabel: 'Add ' + i.name + ' to the grocery list', disabled: busy, onclick: function () { call('buyAgain', [i.name], 'Saving…', load); } })]));
         });
