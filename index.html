@@ -40,6 +40,7 @@
   dialog h2 { margin:0 0 8px; overflow-wrap:anywhere; } dialog p { margin:0 0 4px; } dialog button { width:100%; margin-top:8px; }
   .item.low { flex-wrap:wrap; background:#ffe9cc; border-left:5px solid #d9730d; padding-left:8px; padding-right:6px; }
   .item.low .lowline { flex:1 0 100%; display:flex; align-items:center; gap:8px; color:#8a3f00; font-weight:600; } .lowline button.word { margin-left:auto; color:var(--ink); }
+  #updating { position:fixed; inset:0; z-index:9; display:flex; align-items:center; justify-content:center; background:var(--bg); font-size:20px; font-weight:600; }
   h2.fold { margin-bottom:0; } h2.fold .cat { font-size:19px; margin-top:0; } #listbox { padding-top:8px; }
   .cat .lows { color:#8a3f00; font-weight:600; margin-right:8px; }
   button.on { background:#dcebe2; border-color:var(--go); font-weight:600; }
@@ -110,6 +111,7 @@
   <div id="list">Loading…</div>
   <p id="usage"></p>
 </main>
+<div id="updating" role="status" hidden>Updating, please wait…</div>
 <dialog id="ask0" aria-labelledby="ask0name"><h2 id="ask0name"></h2><p id="ask0text" role="status"></p><div id="ask0do"></div></dialog>
 <script>
   var $ = function (id) { return document.getElementById(id); };
@@ -959,6 +961,32 @@
   $('foldlist').onclick = function () { if (!state) return; if (folded['*list']) delete folded['*list']; else folded['*list'] = 1; keepFolded(); drawGrocery(); };
   $('refresh').onclick = function () { call('getState', [], 'Loading…', load); };
   try { drafts = JSON.parse(localStorage.getItem('drafts')) || []; } catch (e) { drafts = []; }
+  // A new version of this page. The phone keeps its old copy for a while, so ask the page's host, and reload if it is newer.
+  // Never while someone is doing something: then it waits until the app is opened again.
+  var touched = false, opening = true, askedAt = 0;
+  ['pointerdown', 'keydown', 'input'].forEach(function (e) { document.addEventListener(e, function () { touched = true; }, true); });
+  function inUse() {
+    if (touched || saving || unsaved().length || voice || $('ask0').open) return true;
+    if (opening) return false; // only the first loading is going on
+    return busy || Array.prototype.some.call(document.querySelectorAll('textarea,#search,#buy,#howmany,#find,#dish'), function (f) { return f.value; });
+  }
+  function checkVersion() {
+    var mine = Date.parse(document.lastModified), started = Date.now(), before = null;
+    askedAt = started;
+    try { before = sessionStorage.getItem('updated'); } catch (e) {}
+    fetch(location.pathname, { method: 'HEAD', cache: 'no-store' }).then(function (r) {
+      var stamp = r.ok && r.headers.get('last-modified'), theirs = Date.parse(stamp);
+      if (!(theirs > mine + 1000) || stamp === before || Date.now() - started > 10000 || inUse()) return; // one try for each version
+      try { sessionStorage.setItem('updated', stamp); } catch (e) { return; }
+      $('updating').hidden = false;
+      setTimeout(function () { location.reload(); }, 700);
+    }).catch(function () {}).then(function () { opening = false; });
+  }
+  checkVersion();
+  // Coming back to the app after a while counts as opening it.
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && Date.now() - askedAt > 60000) { touched = false; checkVersion(); }
+  });
   if (/^[\w-]{20,}$/.test(appId)) call('getState', [], 'Loading…', function (s) { keepAppId(); load(s); drawReview(); drawTalk(); });
   else { setBusy(true); $('list').textContent = ''; say('This link is incomplete. Open the full private link.', true); }
 </script>
