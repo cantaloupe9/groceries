@@ -983,7 +983,7 @@
     }).catch(function () {}).then(function () { opening = false; });
   }
   checkVersion();
-  // Coming back to the app after a while counts as opening it.
+  // Coming back to the app after a minute or more counts as opening it.
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && Date.now() - askedAt > 60000) { touched = false; checkVersion(); }
   });
