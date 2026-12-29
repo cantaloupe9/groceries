@@ -135,8 +135,21 @@
     document.querySelectorAll('button,.item input').forEach(function (b) { b.disabled = on; });
     if (voice && (voice.writing || voice.finishing)) voice.button.disabled = true;
   }
-  /** Sends one request. Gives the result, or an error whose message can be shown. */
-  function post(name, args, evenIfClosed) {
+  // Requests that can be sent twice without changing anything twice.
+  var REPEAT = ['getState', 'askDish', 'askFile', 'askSaved', 'askMeal', 'addDish', 'recipeFiles', 'findDuplicates'];
+  /** Sends one request. Gives the result, or an error whose message can be shown. Small hiccups are tried again, twice at most. */
+  function post(name, args, evenIfClosed, tries) {
+    return postOnce(name, args, evenIfClosed).catch(function (e) {
+      tries = tries || 0;
+      if (tries >= 2 || !(e.message.indexOf('Someone else is saving') === 0 || e.lost && REPEAT.indexOf(name) >= 0)) throw e;
+      return new Promise(function (go) {
+        // A phone cuts the connection when the screen goes off or another app is opened, so wait until the page is back.
+        var ready = function () { if (document.hidden) return; document.removeEventListener('visibilitychange', ready); go(); };
+        setTimeout(function () { if (document.hidden && !evenIfClosed) document.addEventListener('visibilitychange', ready); else go(); }, 2000 + 3000 * tries);
+      }).then(function () { return post(name, args, evenIfClosed, tries + 1); });
+    });
+  }
+  function postOnce(name, args, evenIfClosed) {
     // credentials: 'omit' keeps Google accounts out of the request, so several accounts cause no trouble.
     // Google sometimes never answers. Requests that need no Claude normally take a few seconds, so stop waiting after 40.
     var stop = new AbortController(), late = false;
@@ -145,12 +158,12 @@
       signal: stop.signal, method: 'POST', credentials: 'omit', keepalive: !!evenIfClosed, body: JSON.stringify({ name: name, args: args })
     }).then(function (r) { return r.json(); }).finally(function () { clearTimeout(timer); }).catch(function () {
       if (late) throw new Error('Google is not answering, so this may not be saved. Wait a minute, tap Refresh, and look before you try again.');
-      throw new Error('Could not reach the grocery list. Check your connection and tap Refresh.');
+      throw Object.assign(new Error('Could not reach the grocery list. Check your connection and try again.'), { lost: true });
     }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
   var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'sameFood', 'notSame', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'cookRecipe', 'undoCook'];
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
-  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'chat', 'findDuplicates'], sheetTimer = null;
+  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'askMeal', 'chat', 'findDuplicates'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
   function tellNow() { clearTimeout(sheetTimer); sheetTimer = null; post('refreshSheet', [], true).catch(function () {}); }
   /** A request the person waits for. Changed amounts are saved first, so the answer cannot undo them. */
@@ -450,23 +463,38 @@
   /** Works out what each dish of a meal from the chat needs, for the same number of people. */
   function askMeal(meal, people) {
     if (busy) return;
-    var wait = 'Working out what you need for ' + meal.name + '. This can take half a minute…', last;
+    var wait = 'Working out what you need for ' + meal.name + '. This can take half a minute…';
     people = people || meal.people || 2;
     asked = null; unticked = {}; setBusy(true); note(wait); $('asked').scrollIntoView({ behavior: 'smooth', block: 'center' });
     amountsSaved().then(function () {
+      // First the name of each dish's recipe. All of them finish, also when one fails: then a second try has less to do.
       return Promise.all(meal.dishes.map(function (d) {
-        return (d.known || d.saved ? post('askSaved', [d.known || d.saved, people]) : d.file ? post('askFile', [d.file, nextDays()]) : post('askDish', [d.dish + ', for ' + people + ' people', nextDays()])).then(function (s) {
-          d.known = s.asked.name;
-          return s.asked.people === people ? s : post('askSaved', [d.known, people]);
-        }).then(function (s) { last = s; return s.asked; });
+        if (d.known || d.saved) { d.known = d.known || d.saved; return null; }
+        return (d.file ? post('askFile', [d.file, nextDays(), true]) : post('askDish', [d.dish + ', for ' + people + ' people', nextDays(), true]))
+          .then(function (s) { d.known = s.asked.name; }, function (e) { return new Error((d.recipe || d.dish) + ': ' + e.message); });
       }));
-    }).then(function (parts) {
+    }).then(function (failed) {
+      failed = failed.filter(Boolean)[0];
+      if (failed) throw failed;
       var seen = {};
-      parts = parts.filter(function (p) { if (seen[p.name]) return false; seen[p.name] = true; return true; });
-      setBusy(false); load(last); keepTalk();
-      asked = together(Object.assign({}, meal, { people: people }), parts); asked.from = meal; drawAsked();
+      var names = meal.dishes.map(function (d) { return d.known; }).filter(function (n) { if (seen[n]) return false; return seen[n] = true; });
+      return post('askMeal', [names, people]).catch(function (e) {
+        if (e.message !== 'Unknown request.') throw e;
+        // The script is older than this page: one dish after the other.
+        var parts = [];
+        return names.reduce(function (before, n) {
+          return before.then(function () { return post('askSaved', [n, people]); }).then(function (s) { parts.push(s.asked); return Object.assign(s, { asked: parts }); });
+        }, Promise.resolve());
+      });
+    }).then(function (s) {
+      setBusy(false); load(s); keepTalk();
+      asked = together(Object.assign({}, meal, { people: people }), s.asked); asked.from = meal; drawAsked();
       $('asked').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, function (e) { meal.dishes.forEach(function (d) { delete d.known; }); setBusy(false); note(e.message, true); });
+    }, function (e) {
+      if (/not in your list any more/.test(e.message)) meal.dishes.forEach(function (d) { delete d.known; }); // a recipe was deleted meanwhile
+      keepTalk(); setBusy(false); note(e.message, true);
+      $('asked').append(el('div', { className: 'row' }, [el('button', { className: 'go', textContent: 'Try again', onclick: function () { askMeal(meal, people); } })]));
+    });
   }
   /** Plans every dish of the meal, one after the other. */
   function addMeal(a, have, buy) {
