@@ -6,6 +6,15 @@
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <title>Groceries</title>
+<meta name="theme-color" content="#1f6b45">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<script>
+  // Lets Android put the page on the home screen as an app. Left out on iPhones, because there
+  // the icon would open without the private part of the link.
+  if (!/iPhone|iPad|iPod/.test(navigator.userAgent)) document.write('<link rel="manifest" href="manifest.json">');
+</script>
 <style>
   :root { --ink:#1f2a24; --soft:#5b6a61; --line:#d5ddd7; --bg:#f4f7f4; --card:#fff; --go:#1f6b45; --ask:#fff4d6; --bad:#a32a1c; }
   * { box-sizing:border-box; } [hidden] { display:none !important; }
@@ -97,6 +106,9 @@
   var $ = function (id) { return document.getElementById(id); };
   var state = null, drafts = [], busy = false;
   var appId = location.hash.slice(1); // the private part of the link; it is never sent to the page's host
+  // The home screen icon opens the page without it, so this phone remembers the last one that worked.
+  if (!appId) try { appId = localStorage.getItem('appId') || ''; } catch (e) {}
+  function keepAppId() { try { localStorage.setItem('appId', appId); } catch (e) {} }
 
   function el(tag, props, kids) {
     var n = Object.assign(document.createElement(tag), props || {});
@@ -880,7 +892,7 @@
   $('check').onclick = function () { call('getState', [], 'Checking…', function (s) { load(s); drawChecks(true); }); };
   $('refresh').onclick = function () { call('getState', [], 'Loading…', load); };
   try { drafts = JSON.parse(localStorage.getItem('drafts')) || []; } catch (e) { drafts = []; }
-  if (/^[\w-]{20,}$/.test(appId)) call('getState', [], 'Loading…', function (s) { load(s); drawReview(); drawTalk(); });
+  if (/^[\w-]{20,}$/.test(appId)) call('getState', [], 'Loading…', function (s) { keepAppId(); load(s); drawReview(); drawTalk(); });
   else { setBusy(true); $('list').textContent = ''; say('This link is incomplete. Open the full private link.', true); }
 </script>
 </body>
