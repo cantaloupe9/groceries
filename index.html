@@ -1066,16 +1066,23 @@
     if (opening) return false; // only the first loading is going on
     return busy || Array.prototype.some.call(document.querySelectorAll('textarea,#search,#buy,#howmany,#find,#dish'), function (f) { return f.value; });
   }
-  function checkVersion() {
-    var mine = Date.parse(document.lastModified), started = Date.now(), before = null;
+  function checkVersion(again) {
+    var mine = Date.parse(document.lastModified), started = Date.now(), tries = 0;
+    var newer = function (r) { return r.ok && Date.parse(r.headers.get('last-modified')) > mine + 5000; }; // the host's computers differ by a second or so
     askedAt = started;
-    try { before = sessionStorage.getItem('updated'); } catch (e) {}
+    try { var old = JSON.parse(sessionStorage.getItem('updated')); if (old && old.mine === mine) tries = old.tries; } catch (e) {}
     fetch(location.pathname, { method: 'HEAD', cache: 'no-store' }).then(function (r) {
-      var stamp = r.ok && r.headers.get('last-modified'), theirs = Date.parse(stamp);
-      if (!(theirs > mine + 1000) || stamp === before || Date.now() - started > 10000 || inUse()) return; // one try for each version
-      try { sessionStorage.setItem('updated', stamp); } catch (e) { return; }
-      $('updating').hidden = false;
-      setTimeout(function () { location.reload(); }, 700);
+      if (!newer(r) || tries >= 3) return;
+      // Just after an update the host can still hand out the old page, so get the new one before reloading.
+      return fetch(location.pathname, { cache: 'reload' }).then(function (page) {
+        return page.text().then(function () {
+          if (!newer(page)) { if (!(again > 2)) setTimeout(function () { checkVersion((again || 0) + 1); }, 15000); return; }
+          if (Date.now() - started > 10000 || inUse()) return;
+          try { sessionStorage.setItem('updated', JSON.stringify({ mine: mine, tries: tries + 1 })); } catch (e) { return; }
+          $('updating').hidden = false;
+          setTimeout(function () { location.reload(); }, 700);
+        });
+      });
     }).catch(function () {}).then(function () { opening = false; });
   }
   checkVersion();
