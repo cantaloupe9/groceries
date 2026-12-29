@@ -43,7 +43,11 @@
   #updating { position:fixed; inset:0; z-index:9; display:flex; align-items:center; justify-content:center; background:var(--bg); font-size:20px; font-weight:600; }
   .item.many { border-bottom:0; padding-bottom:0; } .item.sub { margin-left:14px; } .item.sub button.name { font-size:15px; }
   .pair p { margin:0 0 6px; } .pair small { color:var(--soft); }
-  h2.fold { margin-bottom:0; } h2.fold .cat { font-size:19px; margin-top:0; } #listbox { padding-top:8px; }
+  .title { display:flex; align-items:flex-start; gap:8px; } .title h3 { flex:1; min-width:0; overflow-wrap:anywhere; padding-top:4px; } .title button { width:44px; padding:0; flex:none; margin:-4px -4px 0 0; }
+  .gone { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; color:var(--soft); }
+  .meal .open { width:100%; border:0; background:none; padding:0; text-align:left; font-weight:600; font-size:17px; } .meal .open::before { content:'\25B8'; float:right; color:var(--soft); margin-left:8px; font-weight:400; } .meal .open[aria-expanded=true]::before { content:'\25BE'; }
+  .meal .open small { display:block; font-weight:400; font-size:14px; color:var(--soft); margin-top:2px; } .meal .open .ready { color:var(--go); font-weight:600; } .meal .open .buy { color:#8a3f00; }
+  h2.fold { margin-bottom:0; } h2.fold .cat { font-size:19px; margin-top:0; } #listbox, #mealbox { padding-top:8px; }
   .cat .lows { color:#8a3f00; font-weight:600; margin-right:8px; }
   button.on { background:#dcebe2; border-color:var(--go); font-weight:600; }
   .panel { background:var(--card); border:1px solid var(--line); border-top:0; border-radius:0 0 10px 10px; padding:12px; }
@@ -85,12 +89,13 @@
     <div id="cards"></div>
     <div class="row"><button class="go" id="save">Save</button><button id="clear">Cancel</button></div>
   </section>
-  <div class="top"><h2>Plan meals and snacks</h2><button id="forget" hidden>Start over</button></div>
+  <div class="top"><h2>Plan meals and snacks</h2><button id="forget" hidden>Clear chat</button></div>
   <div id="talk" aria-live="polite"></div>
   <form id="chat"><label for="ask">Ask for ideas. I look at your food and your recipes.</label><textarea id="ask" placeholder="Help me think of three meals for this week. What snack can I eat now?"></textarea>
     <div class="row"><button class="go">Send</button><button type="button" id="speakask">Speak</button></div></form>
   <p id="chatmsg" role="status"></p>
-  <h2>Meals</h2>
+  <h2 class="fold"><button id="foldmeals" class="cat" aria-controls="mealbox">Meals<span></span></button></h2>
+  <div id="mealbox">
   <form id="addmeal"><label for="dish">What do you want to make?</label><textarea id="dish" rows="1" placeholder="Brownies, or paste a recipe"></textarea><div class="row"><button class="go">What do I need?</button></div></form>
   <div id="asked" aria-live="polite"></div>
   <div id="meals"></div>
@@ -100,6 +105,7 @@
     <div class="row"><button id="rescan">Look for new recipes</button></div>
   </details>
   <details id="savedbox" hidden><summary>Saved recipes</summary><div id="saved"></div></details>
+  </div>
   <h2 class="fold"><button id="foldlist" class="cat" aria-controls="listbox">Grocery list<span></span></button></h2>
   <div id="listbox">
   <div id="grocery"></div>
@@ -359,7 +365,7 @@
     if (busy) setBusy(true);
   }
   // Planned meals. What they miss is on the grocery list by itself.
-  var openMeal = null;
+  var openMeal = null, openMeals = {}; // meals start as one line each
   function dayText(date) { return date.toLocaleDateString('en-US', { weekday: 'long' }); }
   function iso(date) { return date.getFullYear() + '-' + ('0' + (date.getMonth() + 1)).slice(-2) + '-' + ('0' + date.getDate()).slice(-2); }
   function nextDays() {
@@ -367,13 +373,29 @@
     for (var n = 0; n < 7; n++) { var d = new Date(); d.setHours(12); d.setDate(d.getDate() + n); out.push([iso(d), dayText(d)]); }
     return out;
   }
+  function drawMealsFold() {
+    var shut = !!folded['*meals']; // the phone remembers this, like the grocery list
+    $('mealbox').hidden = shut;
+    $('foldmeals').setAttribute('aria-expanded', !shut);
+    $('foldmeals').lastChild.textContent = state ? state.meals.length : '';
+  }
   function drawMeals() {
+    drawMealsFold();
     var days = nextDays(), today = days[0][0];
     var names = function (list) { return list.map(function (x) { return x.name; }).join(', '); };
     $('meals').replaceChildren.apply($('meals'), state.meals.map(function (m) {
       var change = function (what, value) { call('changeRecipe', [m.name, what, value], 'Saving…', load); };
       var late = m.day < today, by = function (s) { return m.ingredients.filter(function (x) { return x.status === s; }); };
       var need = by('need').filter(function (x) { return !x.off; }).concat(by('check').filter(function (x) { return x.listed; })), check = by('check').filter(function (x) { return !x.listed; }), off = by('need').filter(function (x) { return x.off; });
+      var status = [];
+      if (need.length) status.push('Still to buy: ' + names(need));
+      if (off.length) status.push('Missing, but not on your grocery list: ' + names(off));
+      if (check.length) status.push('Please check: ' + names(check));
+      var isOpen = !!openMeals[m.name], when = m.day === 'any day' ? 'Any day' : late ? dayText(new Date(m.day + 'T12:00')) + ' (past). Did you cook this?' : m.day === today ? 'Today' : days[1][0] === m.day ? 'Tomorrow' : m.day > days[6][0] ? m.day : dayText(new Date(m.day + 'T12:00'));
+      var head = el('button', { className: 'open', onclick: function () { if (isOpen) delete openMeals[m.name]; else openMeals[m.name] = 1; drawMeals(); } }, [m.name, el('small', { textContent: when }),
+        el('small', { className: status.length ? 'buy' : 'ready', textContent: status.join('. ') || 'Ready to cook' })]);
+      head.setAttribute('aria-expanded', isOpen);
+      if (!isOpen) return el('div', { className: 'card meal' }, [head]);
       var people = el('input', { type: 'number', min: 1, step: 1, inputMode: 'numeric', value: m.people });
       people.onchange = function () { if (Number(people.value) > 0) change('people', Number(people.value)); else people.value = m.people; };
       var day = el('select', { ariaLabel: 'Day for ' + m.name });
@@ -382,12 +404,9 @@
       if (m.day !== 'any day' && m.day > days[6][0]) day.append(el('option', { value: m.day, textContent: m.day }));
       day.value = m.day; day.style.width = 'auto';
       day.onchange = function () { change('plan', day.value); };
-      var kids = [el('h3', { textContent: m.name }), el('div', { className: 'row' }, [el('label', { className: 'limit' }, ['For', people, 'people']), day])];
-      if (late) kids.push(el('p', { textContent: 'Did you cook this?' }));
-      if (need.length) kids.push(el('p', { textContent: 'On the grocery list: ' + names(need) }));
+      var kids = [head, el('div', { className: 'row' }, [el('label', { className: 'limit' }, ['For', people, 'people']), day])];
       if (check.length) kids.push(el('p', { textContent: 'Please check: ' + check.map(function (x) { return x.name + ' (needs ' + x.needs + '; ' + x.why + ')'; }).join(', ') }));
       if (off.length) kids.push(el('p', { textContent: 'You removed from the grocery list: ' + names(off) }));
-      if (!need.length && !check.length && !off.length) kids.push(el('p', { textContent: 'You have everything.' }));
       var all = el('details', { open: openMeal === m.name }, [el('summary', { textContent: 'All ingredients' })].concat(m.ingredients.map(function (x) {
         var row = [el('div', {}, [x.name, el('small', { textContent: x.needs + ' · ' + (x.said ? 'you said you have it' : x.off ? 'you removed it from the grocery list' : x.listed && x.status !== 'have' ? 'on the grocery list' : { have: 'you have it', need: 'on the grocery list', check: 'please check' }[x.status]) })])];
         if (x.said) row.push(el('button', { className: 'word', textContent: 'Need it', ariaLabel: 'I do need ' + x.name, onclick: function () { call('haveIt', [x.name, false], 'Saving…', load); } }));
@@ -437,7 +456,7 @@
 
   // "What do I need for brownies?" Shows what there is and what is missing, and adds nothing until the person says so.
   var asked = null, unticked = {};
-  function note(text, bad) { $('asked').replaceChildren(el('p', { className: 'ask', textContent: text, style: bad ? 'color:var(--bad)' : '' })); }
+  function note(text, bad) { if (folded['*meals']) { delete folded['*meals']; keepFolded(); drawMealsFold(); } $('asked').replaceChildren(el('p', { className: 'ask', textContent: text, style: bad ? 'color:var(--bad)' : '' })); }
   function ask(name, args, wait, done) {
     if (busy) return;
     asked = null; unticked = {}; note(wait); $('asked').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -504,7 +523,7 @@
       return before.then(function () { return post('addDish', [p.name, day, have, buy]); }).then(function (s) { last = s; });
     }, amountsSaved()).then(function () {
       setBusy(false); asked = null; a.from.planned = true; keepTalk(); load(last); drawTalk(true);
-      note(a.name + ' is in your meals. What is missing is on the grocery list.');
+      note(a.name + ' is in your Meals' + (a.parts.length > 1 ? ', with one line for each dish' : '') + '. What is missing is on the grocery list.');
     }, function (e) { setBusy(false); if (last) load(last); note(e.message, true); });
   }
   function drawAsked() {
@@ -559,19 +578,38 @@
   function onList(name) { return state && state.grocery.some(function (g) { return g.name.toLowerCase() === name.toLowerCase(); }); }
   function buyText(b) { return b.name + (b.amount ? ', ' + b.amount + ' ' + (b.unit === 'piece' ? '' : plural(b.amount, b.unit)) : '').trimEnd(); }
   function addBuy(b) { return post('addToList', [b.name, b.amount, b.amount ? b.unit : '', b.category]); }
+  /** Takes a suggested meal out of the chat. Undo stays for a few seconds. Claude is told, so it does not come back. */
+  function dismiss(m) {
+    m.gone = true; keepTalk();
+    if (asked && asked.from === m) { asked = null; drawAsked(); }
+    justGone = m; clearTimeout(goneTimer);
+    goneTimer = setTimeout(function () { justGone = null; drawTalk(true); }, 8000);
+    drawTalk(true);
+  }
+  var justGone = null, goneTimer = null;
+  /** Whether a meal from the chat is still under Meals: not cooked yet, and not taken off. */
+  function stillPlanned(m) {
+    var names = m.dishes.map(function (d) { return d.known; }).filter(Boolean);
+    return !names.length || !state || state.meals.some(function (x) { return names.indexOf(x.name) >= 0; });
+  }
   function drawTalk(stay) {
     var out = [];
     $('forget').hidden = !talk.length;
     talk.forEach(function (t) {
       out.push(el('div', { className: t.role === 'user' ? 'me' : 'claude', textContent: t.text }));
       (t.meals || []).forEach(function (m) {
+        if (m.planned) { if (stillPlanned(m)) out.push(el('div', { className: 'gone' }, [el('small', { textContent: '✓ ' + m.name + ' is in your Meals.' })])); return; }
+        if (m.gone) {
+          if (m === justGone) out.push(el('div', { className: 'gone' }, [el('small', { textContent: 'Removed: ' + m.name }), el('button', { textContent: 'Undo', ariaLabel: 'Undo removing ' + m.name, onclick: function () { delete m.gone; justGone = null; clearTimeout(goneTimer); keepTalk(); drawTalk(true); } })]));
+          return;
+        }
         var info = [m.day ? dayText(new Date(m.day + 'T12:00')) : '', m.people ? 'for ' + m.people : ''].filter(Boolean).join(', ');
-        out.push(el('div', { className: 'card' }, [el('h3', { textContent: m.name }), el('small', { textContent: (info ? info + '. ' : '') + m.why }),
+        out.push(el('div', { className: 'card' }, [el('div', { className: 'title' }, [el('h3', { textContent: m.name }), el('button', { textContent: '×', ariaLabel: 'Remove the suggestion ' + m.name, onclick: function () { dismiss(m); } })]), el('small', { textContent: (info ? info + '. ' : '') + m.why }),
           el('ul', {}, m.dishes.map(function (d) {
             var where = !d.recipe ? [] : [' · ', d.file ? el('a', { href: 'https://drive.google.com/file/d/' + encodeURIComponent(d.file) + '/view', target: '_blank', rel: 'noopener noreferrer', textContent: 'your recipe' }) : 'your saved recipe'];
             return el('li', {}, [d.dish].concat(where));
           })),
-          m.planned ? el('small', { textContent: 'In your meals ✓' }) : el('button', { textContent: 'What do I need?', ariaLabel: 'What do I need for ' + m.name, onclick: function () { askMeal(m); } })]));
+          el('button', { textContent: 'What do I need?', ariaLabel: 'What do I need for ' + m.name, onclick: function () { askMeal(m); } })]));
       });
       if (t.buy && t.buy.length) out.push(el('div', { className: 'card' }, [el('h3', { textContent: 'Worth buying' })].concat(t.buy.map(function (b) {
         var there = b.done || onList(b.name);
@@ -594,7 +632,7 @@
   }
   /** What Claude gets back of its own answers: the words, and the meals and things to buy that were cards. */
   function told(t) {
-    return { role: t.role, text: t.text + (t.meals && t.meals.length ? '\nMeals: ' + t.meals.map(function (m) { return m.name + ' (' + m.dishes.map(function (d) { return d.dish; }).join('; ') + ')' + (m.planned ? ', planned' : ''); }).join(' | ') : '') +
+    return { role: t.role, text: t.text + (t.meals && t.meals.length ? '\nMeals: ' + t.meals.map(function (m) { return m.name + ' (' + m.dishes.map(function (d) { return d.dish; }).join('; ') + ')' + (m.planned ? ', planned' : m.gone ? ', they said no to this one, so do not suggest it again' : ''); }).join(' | ') : '') +
       (t.buy && t.buy.length ? '\nWorth buying: ' + t.buy.map(buyText).join('; ') : '') };
   }
   function send() {
@@ -1082,6 +1120,7 @@
   $('dish').onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('addmeal').requestSubmit(); } };
   $('rescan').onclick = function () { getFiles(true); };
   $('check').onclick = function () { call('getState', [], 'Checking…', function (s) { load(s); drawChecks(true); }); };
+  $('foldmeals').onclick = function () { if (!state) return; if (folded['*meals']) delete folded['*meals']; else folded['*meals'] = 1; keepFolded(); drawMealsFold(); };
   $('foldlist').onclick = function () { if (!state) return; if (folded['*list']) delete folded['*list']; else folded['*list'] = 1; keepFolded(); drawGrocery(); };
   $('refresh').onclick = function () { call('getState', [], 'Loading…', load); };
   try { drafts = JSON.parse(localStorage.getItem('drafts')) || []; } catch (e) { drafts = []; }
