@@ -564,19 +564,19 @@
         same.some = same.some || x.some; same.listed = same.listed || x.listed;
       });
     });
-    return { name: meal.name, day: meal.day || '', people: meal.people || parts[0].people, ingredients: list, parts: parts, meal: meal };
+    return { name: meal.name, day: meal.day || '', people: meal.people || (parts.every(function (p) { return p.people === parts[0].people; }) ? parts[0].people : ''), ingredients: list, parts: parts, meal: meal };
   }
-  /** Works out what each dish of a meal from the chat needs, for the same number of people. */
+  /** Works out what each dish of a meal from the chat needs: the recipe's own amounts, unless someone gave a number of people. */
   function askMeal(meal, people) {
     if (busy) return;
     var wait = 'Working out what you need for ' + meal.name + '. This can take half a minute…';
-    people = people || meal.people || 2;
+    people = people || meal.people || null;
     asked = null; unticked = {}; setBusy(true); note(wait); $('asked').scrollIntoView({ behavior: 'smooth', block: 'center' });
     amountsSaved().then(function () {
       // First the name of each dish's recipe. All of them finish, also when one fails: then a second try has less to do.
       return Promise.all(meal.dishes.map(function (d) {
         if (d.known || d.saved) { d.known = d.known || d.saved; return null; }
-        return (d.file ? post('askFile', [d.file, nextDays(), true]) : post('askDish', [d.dish + ', for ' + people + ' people', nextDays(), true]))
+        return (d.file ? post('askFile', [d.file, nextDays(), true]) : post('askDish', [d.dish + (people ? ', for ' + people + ' people' : ''), nextDays(), true]))
           .then(function (s) { d.known = s.asked.name; }, function (e) { return new Error((d.recipe || d.dish) + ': ' + e.message); });
       }));
     }).then(function (failed) {
@@ -635,6 +635,7 @@
       t.append(el('span', {}, [x.name, el('small', { textContent: ' · ' + x.needs + (x.why ? '; ' + x.why : '') + (x.some ? '; you have some, but not enough' : '') + (x.listed ? '; already on the grocery list' : ''), })]));
       return t;
     };
+    if (!a.people) people.placeholder = 'as written'; // dishes of different sizes
     var kids = [el('h3', { textContent: a.name + (/^\d/.test(a.day) ? ' on ' + dayText(new Date(a.day + 'T12:00')) : '') }), el('label', { className: 'limit' }, ['For', people, 'people'])];
     if (a.parts && a.parts.length > 1) kids.push(el('p', { textContent: a.parts.map(function (p) { return p.name; }).join(' + ') }));
     if (need.length) kids.push(el('h4', { textContent: 'You need to buy' }), el('p', { textContent: 'Untick anything you already have.', style: 'margin:0;font-size:14px;color:var(--soft)' }));
