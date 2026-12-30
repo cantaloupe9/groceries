@@ -147,7 +147,7 @@
     if (voice && (voice.writing || voice.finishing)) voice.button.disabled = true;
   }
   // Requests that can be sent twice without changing anything twice.
-  var REPEAT = ['getState', 'askDish', 'askFile', 'askSaved', 'askMeal', 'addDish', 'recipeFiles', 'findDuplicates', 'fitMeals'];
+  var REPEAT = ['getState', 'askDish', 'askFile', 'askSaved', 'askMeal', 'addDish', 'recipeFiles', 'findDuplicates', 'fitMeals', 'newVersions'];
   /** Sends one request. Gives the result, or an error whose message can be shown. Small hiccups are tried again, twice at most. */
   function post(name, args, evenIfClosed, tries) {
     return postOnce(name, args, evenIfClosed).catch(function (e) {
@@ -163,8 +163,9 @@
   function postOnce(name, args, evenIfClosed) {
     // credentials: 'omit' keeps Google accounts out of the request, so several accounts cause no trouble.
     // Google sometimes never answers. Requests that need no Claude normally take a few seconds, so stop waiting after 40.
+    // "Cooked it" can take longer: if the recipe's PDF was changed, Claude reads it first.
     var stop = new AbortController(), late = false;
-    var timer = QUICK.indexOf(name) >= 0 ? setTimeout(function () { late = true; stop.abort(); }, 40000) : null;
+    var timer = QUICK.indexOf(name) >= 0 ? setTimeout(function () { late = true; stop.abort(); }, name === 'cookRecipe' ? 120000 : 40000) : null;
     return fetch('https://script.google.com/macros/s/' + appId + '/exec', {
       signal: stop.signal, method: 'POST', credentials: 'omit', keepalive: !!evenIfClosed, body: JSON.stringify({ name: name, args: args })
     }).then(function (r) { return r.json(); }).finally(function () { clearTimeout(timer); }).catch(function () {
@@ -174,7 +175,7 @@
   }
   var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'sameFood', 'notSame', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'wontDo', 'cookRecipe', 'undoCook', 'ranOut', 'setLasts', 'history'];
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
-  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'askMeal', 'chat', 'findDuplicates', 'history'], sheetTimer = null;
+  var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'askMeal', 'chat', 'findDuplicates', 'history', 'newVersions'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
   function tellNow() { clearTimeout(sheetTimer); sheetTimer = null; post('refreshSheet', [], true).catch(function () {}); }
   /** A request the person waits for. Changed amounts are saved first, so the answer cannot undo them. */
@@ -518,7 +519,8 @@
     load(s);
     var c = s.cooked;
     say((c.taken.length ? 'Taken away: ' + c.taken.join(', ') + '.' : 'Nothing was taken away, because these foods are not in your list.') +
-      (c.unsure.length ? ' Please change these yourself: ' + c.unsure.join(', ') + '.' : '') + ' ');
+      (c.unsure.length ? ' Please change these yourself: ' + c.unsure.join(', ') + '.' : '') +
+      (c.version === 'new' ? ' This is from the new version of your recipe.' : c.version === 'unread' ? ' I could not check whether the recipe’s PDF was changed, so this is from the version I read before.' : '') + ' ');
     $('msg').append(el('button', { textContent: 'Undo', onclick: function () { call('undoCook', [c.name], 'Saving…', load); } }));
     $('msg').scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
@@ -1003,6 +1005,13 @@
     fitting = true; fitRuns++;
     post('fitMeals', []).then(function (found) { fitting = false; if (found) refreshMeals(0); }, function () { fitting = false; });
   }
+  // Someone may have changed or replaced the PDF of a planned recipe. The script reads the new one while nobody waits.
+  var versionsAt = 0;
+  function newVersionsQuietly() {
+    if (Date.now() - versionsAt < 60000) return;
+    versionsAt = Date.now();
+    post('newVersions', []).then(function (found) { if (found) { tellSheet(); refreshMeals(0); } }, function () {});
+  }
   function refreshMeals(tries) {
     var was = state, later = function () { if (tries < 20) setTimeout(function () { refreshMeals(tries + 1); }, 3000); };
     var inTheWay = function () { var a = document.activeElement; return busy || saving || unsaved().length || document.hidden || state !== was || $('meals').contains(a) && /^(INPUT|SELECT)$/.test(a.tagName); };
@@ -1255,7 +1264,7 @@
   $('check').onclick = function () { call('getState', [], 'Checking…', function (s) { load(s); drawChecks(true); }); };
   $('foldmeals').onclick = function () { if (!state) return; if (folded['*meals']) delete folded['*meals']; else folded['*meals'] = 1; keepFolded(); drawMealsFold(); };
   $('foldlist').onclick = function () { if (!state) return; if (folded['*list']) delete folded['*list']; else folded['*list'] = 1; keepFolded(); drawGrocery(); };
-  $('refresh').onclick = function () { call('getState', [], 'Loading…', load); };
+  $('refresh').onclick = function () { call('getState', [], 'Loading…', function (s) { load(s); newVersionsQuietly(); }); };
   try { drafts = JSON.parse(localStorage.getItem('drafts')) || []; } catch (e) { drafts = []; }
   // A new version of this page. The phone keeps its old copy for a while, so ask the page's host, and reload if it is newer.
   // Never while someone is doing something: then it waits until the app is opened again.
@@ -1288,9 +1297,9 @@
   checkVersion();
   // Coming back to the app after a minute or more counts as opening it.
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && Date.now() - askedAt > 60000) { touched = false; checkVersion(); }
+    if (!document.hidden && Date.now() - askedAt > 60000) { touched = false; checkVersion(); if (state) newVersionsQuietly(); }
   });
-  if (/^[\w-]{20,}$/.test(appId)) call('getState', [], 'Loading…', function (s) { keepAppId(); load(s); drawReview(); drawTalk(); });
+  if (/^[\w-]{20,}$/.test(appId)) call('getState', [], 'Loading…', function (s) { keepAppId(); load(s); drawReview(); drawTalk(); newVersionsQuietly(); });
   else { setBusy(true); $('list').textContent = ''; say('This link is incomplete. Open the full private link.', true); }
 </script>
 </body>
