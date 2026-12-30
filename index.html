@@ -145,7 +145,7 @@
     if (voice && (voice.writing || voice.finishing)) voice.button.disabled = true;
   }
   // Requests that can be sent twice without changing anything twice.
-  var REPEAT = ['getState', 'askDish', 'askFile', 'askSaved', 'askMeal', 'addDish', 'recipeFiles', 'findDuplicates'];
+  var REPEAT = ['getState', 'askDish', 'askFile', 'askSaved', 'askMeal', 'addDish', 'recipeFiles', 'findDuplicates', 'fitMeals'];
   /** Sends one request. Gives the result, or an error whose message can be shown. Small hiccups are tried again, twice at most. */
   function post(name, args, evenIfClosed, tries) {
     return postOnce(name, args, evenIfClosed).catch(function (e) {
@@ -170,7 +170,7 @@
       throw Object.assign(new Error('Could not reach the grocery list. Check your connection and try again.'), { lost: true });
     }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
-  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'sameFood', 'notSame', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'cookRecipe', 'undoCook', 'ranOut', 'setLasts'];
+  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'sameFood', 'notSame', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'wontDo', 'cookRecipe', 'undoCook', 'ranOut', 'setLasts'];
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
   var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'askMeal', 'chat', 'findDuplicates'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
@@ -463,8 +463,9 @@
       if (check.length) kids.push(el('p', { textContent: 'Please check: ' + check.map(function (x) { return x.name + ' (needs ' + x.needs + '; ' + x.why + ')'; }).join(', ') }));
       if (off.length) kids.push(el('p', { textContent: 'You removed from the grocery list: ' + names(off) }));
       var all = el('details', { open: openMeal === m.name }, [el('summary', { textContent: 'All ingredients' })].concat(m.ingredients.map(function (x) {
-        var row = [el('div', {}, [x.name, el('small', { textContent: x.needs + ' · ' + (x.said ? 'you said you have it' : x.off ? 'you removed it from the grocery list' : x.listed && x.status !== 'have' ? 'on the grocery list' : { have: 'you have it', need: 'on the grocery list', check: 'please check' }[x.status]) })])];
+        var row = [el('div', {}, [x.name, el('small', { textContent: x.needs + ' · ' + (x.said ? 'you said you have it' : x.off ? 'you removed it from the grocery list' : x.listed && x.status !== 'have' ? 'on the grocery list' : { have: x.uses ? 'you have ' + x.uses : 'you have it', need: 'on the grocery list', check: 'please check' }[x.status]) })])];
         if (x.said) row.push(el('button', { className: 'word', textContent: 'Need it', ariaLabel: 'I do need ' + x.name, onclick: function () { call('haveIt', [x.name, false], 'Saving…', load); } }));
+        if (x.uses) row.push(el('button', { className: 'word', textContent: 'Won’t do', ariaLabel: x.uses + ' won’t do for ' + x.name, onclick: function () { call('wontDo', [x.name, x.uses], 'Saving…', load); } }));
         if (x.off) row.push(el('button', { className: 'word', textContent: 'Need it', ariaLabel: 'I do need ' + x.name, onclick: function () { call('putBack', [x.name], 'Saving…', load); } }));
         row.push(el('button', { textContent: '×', ariaLabel: 'Leave ' + x.name + ' out of ' + m.name, onclick: function () { change('drop', x.name); } }));
         return el('div', { className: 'item' }, row);
@@ -960,7 +961,25 @@
   function load(s) {
     if (!$('buyunit').options.length) $('buyunit').append.apply($('buyunit'), [el('option', { value: '', textContent: 'No unit' })].concat(s.counted.concat(s.measured).filter(function (u) { return u !== 'piece'; }).map(function (u) { return el('option', { value: u, textContent: u }); })));
     if (/^https:\/\/docs\.google\.com\//.test(s.sheet)) { $('sheet').href = s.sheet; $('sheet').hidden = false; }
-    state = s; s.items.forEach(function (i) { i.saved = i.amount; }); drawList(); drawMeals(); drawGrocery(); drawChecks(false); drawTalk(true); drawUsage(s.usage); }
+    state = s; s.items.forEach(function (i) { i.saved = i.amount; }); drawList(); drawMeals(); drawGrocery(); drawChecks(false); drawTalk(true); drawUsage(s.usage);
+    if (s.fit) fitQuietly();
+  }
+  // A meal may need food that is at home under another name. The script looks for that while nobody waits, and says nothing if it fails.
+  var fitting = false, fitRuns = 0;
+  function fitQuietly() {
+    if (fitting || fitRuns >= 6) return;
+    fitting = true; fitRuns++;
+    post('fitMeals', []).then(function (found) { fitting = false; if (found) refreshMeals(0); }, function () { fitting = false; });
+  }
+  function refreshMeals(tries) {
+    var was = state, later = function () { if (tries < 20) setTimeout(function () { refreshMeals(tries + 1); }, 3000); };
+    var inTheWay = function () { var a = document.activeElement; return busy || saving || unsaved().length || document.hidden || state !== was || $('meals').contains(a) && /^(INPUT|SELECT)$/.test(a.tagName); };
+    if (inTheWay()) { later(); return; }
+    post('getState', []).then(function (s) {
+      if (inTheWay()) { later(); return; }
+      state.meals = s.meals; state.grocery = s.grocery; state.removed = s.removed; drawMeals(); drawGrocery(); drawHits();
+    }, later);
+  }
 
   // Speak: records on the phone, and a speech model running inside this page writes the words.
   // The recording never leaves the phone. The model runs in a worker, which cannot see the private link.
