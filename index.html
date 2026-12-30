@@ -61,6 +61,7 @@
   .panel { background:var(--card); border:1px solid var(--line); border-top:0; border-radius:0 0 10px 10px; padding:12px; }
   .panel p { margin:0; font-size:14px; color:var(--soft); } .panel .row { margin:6px 0 12px; } .panel .row button { padding:8px 12px; }
   label.tick { display:flex; align-items:center; gap:10px; min-height:44px; color:var(--ink); font-size:16px; } label.tick input { accent-color:var(--go); width:22px; min-height:22px; height:22px; flex:none; margin:0; }
+  .rename input[type=text] { width:100%; box-sizing:border-box; }
   .limit { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--ink); } .limit input { width:90px; text-align:center; }
   summary { min-height:44px; padding:10px 0; cursor:pointer; color:var(--soft); }
   #folderbox a, .meal a { color:var(--go); } #dish { min-height:44px; } .meal p { margin:8px 0 0; } .meal h3 { margin:0; font-size:17px; color:var(--ink); }
@@ -176,7 +177,7 @@
       throw Object.assign(new Error('Could not reach the grocery list. Check your connection and try again.'), { lost: true });
     }).then(function (a) { if (!a.ok) throw new Error(a.error); if (READS.indexOf(name) < 0) tellSheet(); return a.result; });
   }
-  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'sameFood', 'notSame', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'wontDo', 'cookRecipe', 'undoCook', 'ranOut', 'setLasts', 'history'];
+  var QUICK = ['getState', 'saveItems', 'setAmount', 'removeItem', 'buyAgain', 'sameFood', 'notSame', 'renameItem', 'setStaple', 'setLow', 'addToList', 'removeFromList', 'putBack', 'checkStaple', 'setRate', 'countLeft', 'haveIt', 'wontDo', 'cookRecipe', 'undoCook', 'ranOut', 'setLasts', 'history'];
   // The spreadsheet's own tabs are brought up to date a few seconds after the last change. Nobody waits for it.
   var READS = ['getState', 'parseItems', 'parsePhoto', 'recipeFiles', 'refreshSheet', 'askDish', 'askFile', 'askSaved', 'askMeal', 'chat', 'findDuplicates', 'history', 'newVersions'], sheetTimer = null;
   function tellSheet() { clearTimeout(sheetTimer); sheetTimer = setTimeout(tellNow, 5000); }
@@ -852,8 +853,46 @@
   function isBig(i) { return i.packageSize * ({ kg: 2.2, lb: 1, l: 2.2, gallon: 8 }[i.packageUnit] || 0) > 10; }
   function okLowOut(i) { return [['OK', 1], ['Low', i.lowPart || 0.25], ['Out', 0]]; } // for spices, oils and sauces, which are hard to measure
   function rough(i) { return /spice|oil|sauce|condiment/i.test(i.category); }
+  // Changing the name of a food. What is typed stays while the panel is drawn again.
+  var renaming = null;
+  function drawRename(i) {
+    var r = renaming, box = el('div', { className: 'rename' });
+    if (!r || r.from !== i.name) {
+      box.append(el('div', { className: 'row' }, [el('button', { textContent: 'Change the name', onclick: function () {
+        if (busy) return;
+        renaming = { from: i.name, to: i.name, remember: true };
+        drawList(); var input = document.querySelector('.rename input'); if (input) input.focus();
+      } })]));
+      return box;
+    }
+    var stop = function () { renaming = null; drawList(); };
+    var send = function (together) {
+      r.to = r.to.trim();
+      if (!r.to || r.to === i.name) { stop(); return; }
+      call('renameItem', [i.name, r.to, r.remember, together], 'Saving…', function (s) {
+        if (s.exists) { r.exists = s.exists; drawList(); return; }
+        renaming = null;
+        var to = (r.exists || r.to).toLowerCase(), now = s.items.filter(function (x) { return x.name.toLowerCase() === to; });
+        now = now.filter(function (x) { return x.unit === i.unit && x.packageSize === i.packageSize && x.packageUnit === i.packageUnit; })[0] || now[0];
+        openKey = now ? now.key : null;
+        load(s);
+      });
+    };
+    if (r.exists) {
+      box.append(el('p', { textContent: 'You already have ' + r.exists + '. Is ' + i.name + ' the same food?' }), el('div', { className: 'row' }, [
+        el('button', { className: 'go', textContent: 'Yes, put them together', onclick: function () { send(true); } }),
+        el('button', { textContent: 'No', onclick: function () { r.exists = null; drawList(); } })]));
+      return box;
+    }
+    var input = el('input', { type: 'text', value: r.to, maxLength: 100, autocapitalize: 'sentences' });
+    input.oninput = function () { r.to = input.value; };
+    input.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); send(false); } };
+    box.append(field('New name', input), tick('If “' + i.name + '” comes in again, use the new name', r.remember, function (on) { r.remember = on; }),
+      el('div', { className: 'row' }, [el('button', { className: 'go', textContent: 'Save the name', onclick: function () { send(false); } }), el('button', { textContent: 'Cancel', onclick: stop })]));
+    return box;
+  }
   function drawPanel(i) {
-    var kids = [];
+    var kids = [drawRename(i)];
     if (state.counted.indexOf(i.unit) >= 0 && i.unit !== 'piece' && i.unit !== 'bunch') {
       var spare = Math.max(0, Math.ceil(i.amount) - 1), part = i.amount - spare;
       kids.push(el('p', { textContent: (rough(i) ? 'How much is left?' : 'How full is the open ' + i.unit + '?') + (spare ? ' You also have ' + spare + ' full.' : '') }),
@@ -965,7 +1004,7 @@
         input.onchange = function () { if (input.value === '') i.show(); else setAmount(i, Number(input.value)); };
         var name = el('button', { className: 'name' }, [title, small]);
         name.setAttribute('aria-expanded', openKey === i.key);
-        name.onclick = function () { openKey = openKey === i.key ? null : i.key; drawList(); };
+        name.onclick = function () { renaming = null; openKey = openKey === i.key ? null : i.key; drawList(); };
         var row = [el('div', {}, [name])];
         var counted = state.counted.indexOf(i.unit) >= 0;
         if (counted) row.push(el('button', { textContent: '−', ariaLabel: 'One less ' + called, onclick: function () { setAmount(i, Math.max(0, i.amount - 1), 'step'); } }));
