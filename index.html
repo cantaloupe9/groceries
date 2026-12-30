@@ -51,6 +51,7 @@
   .title { display:flex; align-items:flex-start; gap:8px; } .title h3 { flex:1; min-width:0; overflow-wrap:anywhere; padding-top:4px; } .title button { width:44px; padding:0; flex:none; margin:-4px -4px 0 0; }
   .gone { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; color:var(--soft); }
   .used { display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); padding:4px 0; } .used label.tick, .used > div { flex:1; min-width:0; overflow-wrap:anywhere; } .used input[type=number] { width:78px; text-align:center; padding:8px 4px; flex:none; } .used .unit { width:64px; flex:none; color:var(--soft); font-size:15px; } .used select { width:auto; max-width:96px; flex:none; } .used.off label.tick span { text-decoration:line-through; color:var(--soft); } .used button { flex:none; }
+  .which { padding:4px 0 10px; color:#8a3f00; font-size:15px; border-bottom:1px solid var(--line); }
   button.pick { display:block; width:100%; text-align:left; margin-top:6px; } button.pick small { color:var(--soft); } #usedalso { margin-top:12px; }
   .meal .open { width:100%; border:0; background:none; padding:0; text-align:left; font-weight:600; font-size:17px; } .meal .open::before { content:'\25B8'; float:right; color:var(--soft); margin-left:8px; font-weight:400; } .meal .open[aria-expanded=true]::before { content:'\25BE'; }
   .meal .open small { display:block; font-weight:400; font-size:14px; color:var(--soft); margin-top:2px; } .meal .open .ready { color:var(--go); font-weight:600; } .meal .open .buy { color:#8a3f00; }
@@ -469,9 +470,24 @@
   // "Cooked it with changes": what was different this one time. Kept here, so drawing the meals again loses nothing.
   var changing = null;
   function openChanges(m) {
-    changing = { name: m.name, off: {}, amounts: {}, extra: [], typed: '', note: '' };
+    changing = { name: m.name, off: {}, amounts: {}, uses: {}, asking: null, extra: [], typed: '', note: '' };
     m.ingredients.forEach(function (x) { if (x.status === 'skip') changing.off[x.name] = true; });
     drawMeals();
+  }
+  /** A box to type in that shows the food at home with those letters. picked gets the food that is tapped. */
+  function finder(hint, typed, keep, picked, without) {
+    var found = el('div'), box = el('input', { type: 'search', value: typed(), placeholder: hint, ariaLabel: hint, autocomplete: 'off' });
+    var look = function () {
+      keep(box.value);
+      var query = wordsOf(box.value);
+      if (!query.length) { found.replaceChildren(); return; }
+      var hits = state.items.filter(function (i) { return i.amount > 0 && fits(i.name, query) && !(without || []).some(function (e) { return e.key === i.key; }); });
+      found.replaceChildren.apply(found, hits.slice(0, 8).map(function (i) {
+        return el('button', { className: 'pick', onclick: function () { picked(i); } }, [i.name + ' ', el('small', { textContent: 'you have ' + amountText(i) })]);
+      }).concat(hits.length ? [] : [el('p', { textContent: 'You have no ' + box.value.trim() + ' in your food at home, so there is nothing to take away.' })]));
+    };
+    box.oninput = look; look();
+    return [box, found];
   }
   function changesPanel(m) {
     var c = changing, number = function (value, label, changed) {
@@ -485,7 +501,13 @@
       t.append(el('span', { textContent: x.name }));
       row.append(t);
       if (x.amount) row.append(number(c.amounts[x.name] === undefined ? x.amount : c.amounts[x.name], 'How much ' + x.name, function (v) { c.amounts[x.name] = v; }), el('span', { className: 'unit', textContent: x.unit === 'piece' ? '' : plural(x.amount, x.unit) }));
-      return row;
+      if (!x.lost || c.off[x.name]) return row;
+      // It is not in the food at home by this name, so the person says which food it is. The recipe remembers it.
+      var which = el('div', { className: 'which' });
+      if (c.asking === x.name) which.append.apply(which, finder('Type its name in your food', function () { return ''; }, function () {}, function (i) { c.uses[x.name] = i.name; c.asking = null; drawMeals(); }));
+      else which.append(c.uses[x.name] ? 'This is your ' + c.uses[x.name] + '. ' : 'I can’t find this in your food, so I can’t take it away. ',
+        el('button', { className: 'word', textContent: c.uses[x.name] ? 'Change' : 'Choose it', ariaLabel: 'Choose which food ' + x.name + ' is', onclick: function () { c.asking = x.name; drawMeals(); $('meals').querySelector('.which input').focus(); } }));
+      return el('div', {}, [row, which]);
     });
     var extras = c.extra.map(function (e, n) {
       var kids = [el('div', { textContent: e.name }), number(e.amount, 'How much ' + e.name + ' you used', function (v) { e.amount = v; })];
@@ -498,22 +520,13 @@
       kids.push(el('button', { textContent: '×', ariaLabel: 'Do not add ' + e.name, onclick: function () { c.extra.splice(n, 1); drawMeals(); } }));
       return el('div', { className: 'used' }, kids);
     });
-    var found = el('div'), more = el('input', { type: 'search', id: 'usedalso', value: c.typed, placeholder: 'Used something else? Type it', ariaLabel: 'Something else you used', autocomplete: 'off' });
-    var look = function () {
-      c.typed = more.value;
-      var query = wordsOf(c.typed);
-      if (!query.length) { found.replaceChildren(); return; }
-      var hits = state.items.filter(function (i) { return i.amount > 0 && fits(i.name, query) && !c.extra.some(function (e) { return e.key === i.key; }); });
-      found.replaceChildren.apply(found, hits.slice(0, 8).map(function (i) {
-        return el('button', { className: 'pick', onclick: function () {
-          var measured = state.measured.indexOf(i.unit) >= 0 || i.packageSize && state.measured.indexOf(i.packageUnit) >= 0;
-          c.extra.push({ key: i.key, name: i.name, amount: '', unit: i.unit, units: [i.unit].concat(measured ? ['g', 'oz', 'lb', 'ml', 'tsp', 'tbsp', 'cup'].filter(function (u) { return u !== i.unit; }) : []) });
-          c.typed = ''; drawMeals();
-          var boxes = $('meals').querySelectorAll('.used input[type=number]'); boxes[boxes.length - 1].focus();
-        } }, [i.name + ' ', el('small', { textContent: 'you have ' + amountText(i) })]);
-      }).concat(hits.length ? [] : [el('p', { textContent: 'You have no ' + c.typed.trim() + ' in your food at home, so there is nothing to take away.' })]));
-    };
-    more.oninput = look; look();
+    var also = finder('Used something else? Type it', function () { return c.typed; }, function (text) { c.typed = text; }, function (i) {
+      var measured = state.measured.indexOf(i.unit) >= 0 || i.packageSize && state.measured.indexOf(i.packageUnit) >= 0;
+      c.extra.push({ key: i.key, name: i.name, amount: '', unit: i.unit, units: [i.unit].concat(measured ? ['g', 'oz', 'lb', 'ml', 'tsp', 'tbsp', 'cup'].filter(function (u) { return u !== i.unit; }) : []) });
+      c.typed = ''; drawMeals();
+      var boxes = $('meals').querySelectorAll('.used input[type=number]'); boxes[boxes.length - 1].focus();
+    }, c.extra);
+    also[0].id = 'usedalso';
     var done = function () {
       var left = [], times = {}, bad = c.extra.filter(function (e) { return !(Number(e.amount) > 0); })[0];
       if (bad) { c.note = 'Fill in how much ' + bad.name + ' you used.'; drawMeals(); return; }
@@ -523,9 +536,9 @@
         if (c.off[x.name] || a !== undefined && a !== '' && Number(a) === 0) left.push(x.name);
         else if (Number(a) > 0 && x.amount && Number(a) !== x.amount) times[x.name] = Number(a) / x.amount;
       });
-      call('cookRecipe', [m.name, { left: left, times: times, extra: c.extra.map(function (e) { return { key: e.key, amount: Number(e.amount), unit: e.unit }; }) }], 'Saving…', cooked, function () { refreshMeals(0); });
+      call('cookRecipe', [m.name, { left: left, times: times, uses: c.uses, extra: c.extra.map(function (e) { return { key: e.key, amount: Number(e.amount), unit: e.unit }; }) }], 'Saving…', cooked, function () { refreshMeals(0); });
     };
-    return [el('p', { textContent: 'Untick what you left out, and change the amounts that were different. This is only for this time: the recipe stays the same.' })].concat(rows, extras, [more, found],
+    return [el('p', { textContent: 'Untick what you left out, and change the amounts that were different. This is only for this time: the recipe stays the same.' })].concat(rows, extras, also,
       c.note ? [el('p', { textContent: c.note, style: 'color:var(--bad)' })] : [],
       [el('div', { className: 'row' }, [el('button', { className: 'go', textContent: 'Done', ariaLabel: 'Done, take away what I used for ' + m.name, onclick: done }), el('button', { textContent: 'Cancel', onclick: function () { changing = null; drawMeals(); } })])]);
   }
@@ -559,7 +572,7 @@
       if (check.length) kids.push(el('p', { textContent: 'Please check: ' + check.map(function (x) { return x.name + ' (needs ' + x.needs + '; ' + x.why + ')'; }).join(', ') }));
       if (off.length) kids.push(el('p', { textContent: 'You removed from the grocery list: ' + names(off) }));
       var all = el('details', { open: openMeal === m.name }, [el('summary', { textContent: 'All ingredients' })].concat(m.ingredients.map(function (x) {
-        var row = [el('div', {}, [x.name, el('small', { textContent: x.needs + ' · ' + (x.status === 'skip' ? 'left out this time' : x.said ? 'you said you have it' : x.off ? 'you removed it from the grocery list' : x.listed && x.status !== 'have' ? 'on the grocery list' : { have: x.uses ? 'you have ' + x.uses : 'you have it', need: 'on the grocery list', check: 'please check' }[x.status]) })])];
+        var row = [el('div', {}, [x.name, el('small', { textContent: x.needs + ' · ' + (x.status === 'skip' ? 'left out this time' : x.uses ? 'you have ' + x.uses : x.said ? 'you said you have it' : x.off ? 'you removed it from the grocery list' : x.listed && x.status !== 'have' ? 'on the grocery list' : { have: x.uses ? 'you have ' + x.uses : 'you have it', need: 'on the grocery list', check: 'please check' }[x.status]) })])];
         if (x.status === 'skip') { row.push(el('button', { className: 'word', textContent: 'Put back', ariaLabel: 'Put ' + x.name + ' back in ' + m.name, onclick: function () { change('undrop', x.name); } })); return el('div', { className: 'item' }, row); }
         if (x.said) row.push(el('button', { className: 'word', textContent: 'Need it', ariaLabel: 'I do need ' + x.name, onclick: function () { call('haveIt', [x.name, false], 'Saving…', load); } }));
         if (x.uses) row.push(el('button', { className: 'word', textContent: 'Won’t do', ariaLabel: x.uses + ' won’t do for ' + x.name, onclick: function () { call('wontDo', [x.name, x.uses], 'Saving…', load); } }));
@@ -587,6 +600,7 @@
     changing = null; load(s);
     var c = s.cooked;
     say((c.taken.length ? 'Taken away: ' + c.taken.join(', ') + '.' : 'Nothing was taken away, because these foods are not in your list.') +
+      (c.lost && c.lost.length ? ' I could not find ' + c.lost.join(', ') + ' in your food, so I did not take ' + (c.lost.length > 1 ? 'them' : 'it') + ' away. To choose the right food, tap Undo, then Cooked it with changes.' : '') +
       (c.unsure.length ? ' Please change these yourself: ' + c.unsure.join(', ') + '.' : '') +
       (c.version === 'new' ? ' This is from the new version of your recipe.' : c.version === 'unread' ? ' I could not check whether the recipe’s PDF was changed, so this is from the version I read before.' : '') + ' ');
     $('msg').append(el('button', { textContent: 'Undo', onclick: function () { call('undoCook', [c.name], 'Saving…', load); } }));
